@@ -15,6 +15,7 @@ import app.mebox.android.core.media.LibrarySort
 import app.mebox.android.core.media.LibrarySortSelection
 import app.mebox.android.core.media.LibraryTagTab
 import app.mebox.android.core.media.MediaContinue
+import app.mebox.android.core.media.MediaImageLoaders
 import app.mebox.android.core.media.MediaImageUrls
 import app.mebox.android.core.media.MediaRepository
 import app.mebox.android.core.media.PlaybackPlan
@@ -36,6 +37,7 @@ import app.mebox.android.core.network.WatchHistoryDto
 import app.mebox.android.core.security.CredentialStore
 import app.mebox.android.feature.ErrorMessages
 import coil.ImageLoader
+import coil.memory.MemoryCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -80,6 +82,13 @@ data class PlaybackSubtitle(
     val assUrl: String? = null,
     /** 服务端识别出的字幕编码，例如 ass、ssa、srt、vtt。 */
     val codec: String = "",
+    /**
+     * 是否是弹幕转存文件（`xxx[BilibiliID_danmu].ass`）。
+     *
+     * 这类文件一条弹幕一个事件，动辄几百上千行特效，只适合弹幕渲染器；
+     * 当作外挂字幕整份下载并解析会把 Java 堆撑爆，因此不参与字幕加载。
+     */
+    val danmaku: Boolean = false,
 ) {
     val key: String
         get() = url
@@ -1390,17 +1399,22 @@ class MediaViewModel(
                     ?.value
                     ?.tracks
                 ?: emptyList()
-            val subtitles = rawTracks
+            val allSubtitles = rawTracks
                 .asSequence()
                 .mapNotNull { track -> toPlaybackSubtitle(media.id, track, accessToken) }
                 .distinctBy { it.key }
                 .toList()
+            // 弹幕转存的 ASS 一条弹幕一个事件，整份下载加解析会占掉几十 MB
+            // Java 堆；App 有自己的弹幕渲染器，这类文件不当作外挂字幕加载。
+            val subtitles = allSubtitles.filterNot { it.danmaku }
+            val skippedDanmaku = allSubtitles.size - subtitles.size
             val imageSubtitles = imageSubtitleLabels(rawTracks)
 
             DiagnosticsLog.i(
                 "Play",
                 "起播 ${media.id} start=${start}ms duration=${duration}ms " +
-                    "subtitles=${subtitles.size} decoder=$decoderNote",
+                    "subtitles=${subtitles.size} danmakuSkipped=$skippedDanmaku " +
+                    "decoder=$decoderNote ${DiagnosticsLog.heapSummary()}",
             )
 
             _state.update {
@@ -1700,6 +1714,12 @@ class MediaViewModel(
                 null
             },
             codec = codec,
+            // 只看文件名，避免媒体库目录本身叫「弹幕」时把所有字幕都误判。
+            danmaku = SubtitleLabel.isDanmaku(
+                track.label,
+                track.lang,
+                track.path.substringAfterLast('/').substringAfterLast('\\'),
+            ),
         )
     }
 
@@ -1903,7 +1923,16 @@ class MediaViewModel(
         return ImageLoader.Builder(context)
             .okHttpClient(client)
             .crossfade(true)
+            // Coil 默认用 memory class 的 25%（本机约 64MB）做内存缓存，和
+            // ExoPlayer 的采样缓冲、弹幕模型抢同一块 256MB 的 Java 堆；
+            // 海报缩略图用不着这么多，固定上限。
+            .memoryCache {
+                MemoryCache.Builder(context)
+                    .maxSizeBytes(IMAGE_CACHE_BYTES)
+                    .build()
+            }
             .build()
+            .also(MediaImageLoaders::register)
     }
 
     private fun absolute(path: String?): String? {
@@ -1995,5 +2024,13 @@ class MediaViewModel(
 
         /** 服务端默认弹幕字号；本地缩放比例以它为基准。 */
         const val STANDARD_DANMAKU_FONT = 24f
+
+        /**
+         * Coil 内存缓存上限。
+         *
+         * 默认策略是 memory class 的 25%（本机约 64MB），与视频播放缓冲、
+         * 弹幕模型共用 256MB 的 Java 堆；海报墙缩略图并不需要这么多。
+         */
+        const val IMAGE_CACHE_BYTES = 24 * 1024 * 1024
     }
 }

@@ -27,6 +27,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
@@ -118,6 +119,7 @@ class ExoVideoPlayerEngine(
             }
         }
         ExoPlayer.Builder(appContext, renderersFactory)
+            .setLoadControl(videoLoadControl())
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -164,6 +166,28 @@ class ExoVideoPlayerEngine(
             .setReadTimeoutMs(30_000)
             .setUserAgent(APP_USER_AGENT)
     }
+
+    /**
+     * 视频播放的缓冲预算。
+     *
+     * Media3 默认按轨道给缓冲上限：视频 2000 个 64KB 采样段（约 125MB）、
+     * 音频 200 段（约 12.5MB）。这部分采样全部在 Java 堆上，而本机堆上限是
+     * 256MB；再叠加图片缓存、弹幕模型和外挂字幕的整份解析就会 OOM
+     * （2026-12-01 22:36/22:37 连续两次闪退即由此触发）。
+     *
+     * 这里把整块采样缓冲压到 32MB，缓冲时长改为 30 秒。按 20Mbps 的片源算
+     * 仍能缓存 12 秒以上，约为默认配置的四分之一。
+     */
+    private fun videoLoadControl(): DefaultLoadControl =
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 10_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+            )
+            .setTargetBufferBytes(VIDEO_BUFFER_BYTES)
+            .build()
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -633,6 +657,9 @@ class ExoVideoPlayerEngine(
         EngineResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     }
 }
+
+/** 视频采样缓冲上限；见 [ExoVideoPlayerEngine.videoLoadControl]。 */
+private const val VIDEO_BUFFER_BYTES = 32 * 1024 * 1024
 
 private fun EngineMedia.toMediaItem(): MediaItem {
     val subtitleConfigurations = subtitles

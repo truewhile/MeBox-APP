@@ -75,6 +75,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.mebox.android.MeBoxApplication
+import app.mebox.android.core.log.DiagnosticsLog
 import app.mebox.android.core.media.PlaybackPlan
 import app.mebox.android.core.player.EngineMedia
 import app.mebox.android.core.player.EnginePlaybackState
@@ -993,6 +994,7 @@ private fun PlayerSurface(
 
     LaunchedEffect(engine, request.mediaId) {
         var lastTick = 0L
+        var lastMemorySample = 0L
         while (isActive) {
             delay(500)
             val position = absolutePosition()
@@ -1012,6 +1014,16 @@ private fun PlayerSurface(
             ) {
                 lastTick = now
                 progressCallback(request.mediaId, position, duration, false)
+            }
+            // 30 秒采样一次堆占用：再遇到 OOM 时能看出是随播放时长增长，
+            // 还是某一次加载（字幕/弹幕/大图）把堆顶满。
+            if (now - lastMemorySample >= 30_000L) {
+                lastMemorySample = now
+                DiagnosticsLog.d(
+                    "Mem",
+                    "播放中 ${DiagnosticsLog.heapSummary()} " +
+                        "buffered=${bufferedMs / 1000}s",
+                )
             }
         }
     }

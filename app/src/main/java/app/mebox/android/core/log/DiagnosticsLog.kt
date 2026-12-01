@@ -35,6 +35,8 @@ object DiagnosticsLog {
     /** 单条消息上限，避免把超长响应体写进日志。 */
     private const val MAX_MESSAGE_CHARS = 8 * 1024
 
+    private const val MEGABYTE = 1024L * 1024L
+
     private val formatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
@@ -96,6 +98,20 @@ object DiagnosticsLog {
     }
 
     fun totalBytes(): Long = files().sumOf { it.sizeBytes }
+
+    /**
+     * 当前 Java 堆占用，例如 `heap=120/256MB`。
+     *
+     * OOM 闪退时日志里只有失败的那次分配，看不出内存被谁占着；把起播、
+     * 系统内存告警和播放期间的采样写进日志，才能判断是随播放时长增长，
+     * 还是某一次加载（字幕/弹幕/大图）直接把堆顶满。
+     */
+    fun heapSummary(): String {
+        val runtime = Runtime.getRuntime()
+        val used = (runtime.totalMemory() - runtime.freeMemory()) / MEGABYTE
+        val max = runtime.maxMemory() / MEGABYTE
+        return "heap=${used}/${max}MB"
+    }
 
     /** 给用户看的运行环境摘要，随日志一起导出。 */
     fun environment(): String {
