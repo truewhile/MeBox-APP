@@ -1,5 +1,6 @@
 package app.mebox.android.core.media
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -39,6 +40,23 @@ object DanmakuParser {
 
     private const val MAX_TEXT_LENGTH = 200
 
+    /**
+     * 允许解析的弹幕原文长度上限（字符）。
+     *
+     * 服务端开启「合并来源」后最多合并 10 个弹幕库，一集可能有几十万条，
+     * 单是 JSON 原文就有几十 MB；Kotlin 的 String 对含中文的内容按 UTF-16
+     * 存储，原文本身就要占两倍字节数。超过这个长度时解析阶段的临时对象
+     * 必然把 256MB 堆顶穿，调用方应直接跳过本次弹幕并记录日志。
+     */
+    internal const val MAX_RAW_CHARS = 6_000_000
+
+    /**
+     * 单集保留的弹幕条数上限。
+     *
+     * 超过上限时按固定间隔抽样，仍然覆盖整集时间轴，只是密度降低。
+     */
+    private const val MAX_COMMENTS = 120_000
+
     private val xmlTag = Regex("""<d\s+p="([^"]*)"[^>]*>([\s\S]*?)</d>""", RegexOption.IGNORE_CASE)
     private val entity = Regex("""&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);""")
     private val json = Json {
@@ -46,9 +64,25 @@ object DanmakuParser {
         isLenient = true
     }
 
+    /** 服务端合并来源后的对象格式：`{count, comments:[{cid,p,m,t}]}`。 */
+    @Serializable
+    internal data class DanmakuPayload(
+        val comments: List<DanmakuPayloadItem> = emptyList(),
+        val danmaku: List<DanmakuPayloadItem> = emptyList(),
+    )
+
+    @Serializable
+    internal data class DanmakuPayloadItem(
+        val p: String = "",
+        val m: String = "",
+        val t: Double? = null,
+    )
+
     fun parse(raw: String, sourceType: String = "auto"): List<DanmakuComment> {
         val body = raw.removePrefix("\uFEFF").trim()
         if (body.isEmpty()) return emptyList()
+        // 超大字幕/弹幕原文直接放弃：解析阶段的临时对象远大于原文，硬解会把堆顶穿。
+        if (body.length > MAX_RAW_CHARS) return emptyList()
         val looksLikeJson = body.startsWith("{") || body.startsWith("[")
         val fromJson = when {
             sourceType.equals("json", ignoreCase = true) -> parseJson(body) ?: emptyList()
@@ -56,11 +90,20 @@ object DanmakuParser {
             else -> null
         }
         val comments = fromJson ?: parseXml(body)
-        return comments
-            .asSequence()
-            .filter { it.timeMs >= 0L && it.text.isNotBlank() }
-            .sortedBy { it.timeMs }
-            .toList()
+        return limitDensity(
+            comments
+                .asSequence()
+                .filter { it.timeMs >= 0L && it.text.isNotBlank() }
+                .sortedBy { it.timeMs }
+                .toList(),
+        )
+    }
+
+    /** 超过 [MAX_COMMENTS] 时按固定间隔抽样；见常量注释。 */
+    private fun limitDensity(comments: List<DanmakuComment>): List<DanmakuComment> {
+        if (comments.size <= MAX_COMMENTS) return comments
+        val stride = (comments.size + MAX_COMMENTS - 1) / MAX_COMMENTS
+        return comments.filterIndexed { index, _ -> index % stride == 0 }
     }
 
     private fun parseXml(raw: String): List<DanmakuComment> {
@@ -88,6 +131,20 @@ object DanmakuParser {
     }
 
     private fun parseJson(raw: String): List<DanmakuComment>? {
+        // 先按「弹弹play / 服务端合并来源」的对象格式做带类型的流式反序列化：
+        // 它直接产出对象，不会像 parseToJsonElement 那样先建一棵完整 JSON 树。
+        // 合并 10 个来源时一集可能有十几万条，树里的 JsonObject/JsonPrimitive
+        // 能把 256MB 的堆直接顶穿（2026-12-01 的闪退即由这条路径触发）。
+        runCatching { json.decodeFromString(DanmakuPayload.serializer(), raw) }
+            .getOrNull()
+            ?.let { payload ->
+                val items = payload.comments.ifEmpty { payload.danmaku }
+                if (items.isNotEmpty()) {
+                    val parsed = items.mapNotNull(::parseDandanplayItem)
+                    if (parsed.isNotEmpty()) return parsed
+                }
+            }
+        // 兜底：裸数组、CCL 元组、结构化字段等少见格式仍走通用树解析。
         val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return null
         val list = when (root) {
             is JsonArray -> root
@@ -116,12 +173,15 @@ object DanmakuParser {
         packed: String,
         text: String,
         object_: JsonObject,
-    ): DanmakuComment? {
+    ): DanmakuComment? = buildDandanplay(packed, text, object_.number("t"))
+
+    private fun parseDandanplayItem(item: DanmakuPayloadItem): DanmakuComment? =
+        buildDandanplay(item.p, item.m, item.t)
+
+    private fun buildDandanplay(packed: String, text: String, timeSec: Double?): DanmakuComment? {
         if (text.isBlank()) return null
         val fields = packed.split(',')
-        val seconds = fields.getOrNull(0)?.trim()?.toDoubleOrNull()
-            ?: object_.number("t")
-            ?: return null
+        val seconds = fields.getOrNull(0)?.trim()?.toDoubleOrNull() ?: timeSec ?: return null
         if (!seconds.isFinite() || seconds < 0) return null
         return DanmakuComment(
             timeMs = (seconds * 1000.0).toLong(),

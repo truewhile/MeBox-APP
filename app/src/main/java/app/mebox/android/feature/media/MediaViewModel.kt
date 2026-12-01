@@ -1527,13 +1527,34 @@ class MediaViewModel(
             when (result) {
                 is ApiResult.Success -> {
                     val payload = result.value
-                    val comments = if (payload.enabled && payload.raw.isNotBlank()) {
+                    // 弹幕原始体积和条数要留痕：合并多来源时这是最容易把堆吃满的一项。
+                    val rawChars = payload.raw.length
+                    val oversized = rawChars > DanmakuParser.MAX_RAW_CHARS
+                    val comments = if (payload.enabled && payload.raw.isNotBlank() && !oversized) {
+                        DiagnosticsLog.i(
+                            "Danmaku",
+                            "解析开始 raw=${rawChars / 1024}K字符 " + DiagnosticsLog.heapSummary(),
+                        )
                         withContext(Dispatchers.Default) {
                             DanmakuParser.parse(payload.raw, payload.sourceType)
                         }
                     } else {
+                        if (oversized) {
+                            DiagnosticsLog.w(
+                                "Danmaku",
+                                "弹幕原文过大（${rawChars / 1024}K字符，上限 " +
+                                    "${DanmakuParser.MAX_RAW_CHARS / 1024}K），已跳过本次弹幕 " +
+                                    DiagnosticsLog.heapSummary(),
+                            )
+                        }
                         emptyList()
                     }
+                    DiagnosticsLog.i(
+                        "Danmaku",
+                        "匹配 ${payload.animeTitle}/${payload.episodeTitle} " +
+                            "raw=${rawChars / 1024}K字符 merged=${payload.mergedSources} " +
+                            "条数=${comments.size} ${DiagnosticsLog.heapSummary()}",
+                    )
                     val label = listOf(payload.animeTitle, payload.episodeTitle)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
