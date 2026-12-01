@@ -1015,14 +1015,14 @@ private fun PlayerSurface(
                 lastTick = now
                 progressCallback(request.mediaId, position, duration, false)
             }
-            // 30 秒采样一次堆占用：再遇到 OOM 时能看出是随播放时长增长，
+            // 15 秒采样一次堆占用：再遇到 OOM 时能看出是随播放时长增长，
             // 还是某一次加载（字幕/弹幕/大图）把堆顶满。
-            if (now - lastMemorySample >= 30_000L) {
+            if (now - lastMemorySample >= 15_000L) {
                 lastMemorySample = now
+                val ahead = (bufferedMs - position).coerceAtLeast(0L) / 1000
                 DiagnosticsLog.d(
                     "Mem",
-                    "播放中 ${DiagnosticsLog.heapSummary()} " +
-                        "buffered=${bufferedMs / 1000}s",
+                    "播放中 ${DiagnosticsLog.heapSummary()} 已缓冲 ${ahead}s",
                 )
             }
         }

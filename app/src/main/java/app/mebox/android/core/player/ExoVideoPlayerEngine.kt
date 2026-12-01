@@ -2,9 +2,9 @@ package app.mebox.android.core.player
 
 import android.content.Context
 import android.graphics.Color
-import android.util.TypedValue
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.util.TypedValue
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -23,9 +23,13 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceUtil
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -44,6 +48,8 @@ import app.mebox.android.core.network.APP_USER_AGENT
 import app.mebox.android.core.player.vr.VrSettings
 import app.mebox.android.core.player.vr.VrVideoView
 import okhttp3.OkHttpClient
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -120,7 +126,11 @@ class ExoVideoPlayerEngine(
         }
         ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(videoLoadControl())
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            // 外挂字幕会被整份读进内存再解析：超大文件必须先挡掉，否则
+            // 一次加载就能把 256MB 的堆顶穿（见 SubtitleSizeGuardDataSource）。
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(guardedDataSourceFactory(dataSourceFactory)),
+            )
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -188,6 +198,14 @@ class ExoVideoPlayerEngine(
             )
             .setTargetBufferBytes(VIDEO_BUFFER_BYTES)
             .build()
+
+    /**
+     * 给播放请求套一层字幕大小保护。
+     *
+     * 只拦 `/api/subtitles/` 路径；视频流原样直通，不影响分段与断点续读。
+     */
+    private fun guardedDataSourceFactory(factory: DataSource.Factory): DataSource.Factory =
+        DataSource.Factory { SubtitleSizeGuardDataSource(factory.createDataSource()) }
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -486,6 +504,16 @@ class ExoVideoPlayerEngine(
         mediaLoaded = false
         // 换成新集时旧轨道覆盖不再有效。
         overrides = emptyMap()
+        if (media.subtitles.isNotEmpty()) {
+            // 只记名称和格式，不记带 token 的地址；下次字幕出问题能直接对上文件。
+            DiagnosticsLog.i(
+                "Player",
+                "外挂字幕 ${media.subtitles.size} 条：" +
+                    media.subtitles.joinToString("、") { subtitle ->
+                        "${subtitle.label}(${if (subtitle.url.isNotBlank()) "VTT" else "ASS"})"
+                    },
+            )
+        }
         startIfReady()
     }
 
@@ -661,16 +689,172 @@ class ExoVideoPlayerEngine(
 /** 视频采样缓冲上限；见 [ExoVideoPlayerEngine.videoLoadControl]。 */
 private const val VIDEO_BUFFER_BYTES = 32 * 1024 * 1024
 
+/** 外挂字幕的读取上限；见 [SubtitleSizeGuardDataSource]。 */
+private const val MAX_SUBTITLE_BYTES = 8L * 1024 * 1024
+
+private const val MEGABYTE = 1024L * 1024L
+
+/** 只对字幕接口做大小保护；视频流必须原样直通。 */
+private const val SUBTITLE_PATH_MARK = "/subtitles/"
+
+private val EMPTY_VTT: ByteArray = "WEBVTT\n\n".toByteArray(Charsets.UTF_8)
+
+/**
+ * 与真正字幕同格式的空 ASS：解析器能正常读完，只是没有任何 cue。
+ * 用它替换超限字幕，避免解析报错把整次播放判失败。
+ */
+private val EMPTY_ASS: ByteArray = buildString {
+    appendLine("[Script Info]")
+    appendLine("ScriptType: v4.00+")
+    appendLine()
+    appendLine("[V4+ Styles]")
+    appendLine(
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, " +
+            "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, " +
+            "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, " +
+            "MarginL, MarginR, MarginV, Encoding",
+    )
+    appendLine(
+        "Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000," +
+            "0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
+    )
+    appendLine()
+    appendLine("[Events]")
+    appendLine("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
+}.toByteArray(Charsets.UTF_8)
+
+/**
+ * 外挂字幕的大小保护。
+ *
+ * Media3 读取外挂字幕时会把整份内容读进内存：`SubtitleExtractor` 先按
+ * `Content-Length` 一次分配 byte[]（长度未知时不断扩容），解析出的 cue
+ * 也会常驻。遇到几十上百 MB 的弹幕/特效 ASS，单次加载就能占满 256MB 的
+ * Java 堆——表现为“起播几秒后闪退”，而崩溃栈落在别的线程（这次是
+ * OkHttp 与 FrameReleaseChoreographer），看不出真正原因。
+ *
+ * 这里对 `/api/subtitles/` 做两件事：
+ * - 长度已知且超限：不下载正文，直接给一条空字幕；
+ * - 长度未知（chunked）：先缓冲到上限以内再交给解析器，超限同样换空字幕。
+ *
+ * 为什么不用抛异常的方式拒绝：Media3 会把字幕加载失败当成播放错误，
+ * 连带停掉视频；空字幕只让这一条字幕不显示，视频继续播。
+ */
+@UnstableApi
+private class SubtitleSizeGuardDataSource(
+    private val upstream: DataSource,
+) : DataSource {
+
+    /** 非空表示这次请求不再读网络，而是从这份内存数据里返回。 */
+    private var payload: ByteArray? = null
+    private var payloadPosition: Int = 0
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        payload = null
+        payloadPosition = 0
+        if (dataSpec.uri.encodedPath?.contains(SUBTITLE_PATH_MARK) != true) {
+            return upstream.open(dataSpec)
+        }
+        // 服务端已把 /api/subtitles/ 排除在 gzip 之外；这里再显式关掉压缩，
+        // 保证返回的长度就是字幕真实字节数。
+        val length = upstream.open(
+            dataSpec.withAdditionalHeaders(mapOf("Accept-Encoding" to "identity")),
+        )
+        // 只记路径和大小，不记带 token 的查询串。
+        val sizeText = if (length == C.LENGTH_UNSET.toLong()) {
+            "长度未知"
+        } else {
+            "长度=${length / 1024}KB"
+        }
+        DiagnosticsLog.d("Player", "字幕响应 ${dataSpec.uri.encodedPath} $sizeText")
+        if (length == C.LENGTH_UNSET.toLong()) return bufferSubtitle(dataSpec.uri)
+        if (length > MAX_SUBTITLE_BYTES) {
+            DataSourceUtil.closeQuietly(upstream)
+            return serveEmptySubtitle(dataSpec.uri, length)
+        }
+        return length
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val source = payload ?: return upstream.read(buffer, offset, length)
+        val remaining = source.size - payloadPosition
+        if (remaining <= 0) return C.RESULT_END_OF_INPUT
+        val count = minOf(length, remaining)
+        System.arraycopy(source, payloadPosition, buffer, offset, count)
+        payloadPosition += count
+        return count
+    }
+
+    override fun getUri(): Uri? = upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() = upstream.close()
+
+    /** 长度未知（chunked）：先把内容读进有上限的缓冲，再决定是否可用。 */
+    private fun bufferSubtitle(uri: Uri): Long {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = try {
+                upstream.read(chunk, 0, chunk.size)
+            } catch (error: IOException) {
+                // 字幕下载失败不应牵连视频，按“这条字幕没有内容”处理。
+                DataSourceUtil.closeQuietly(upstream)
+                DiagnosticsLog.w("Player", "字幕下载失败，已跳过：${uri.encodedPath}", error)
+                return serveEmptySubtitle(uri, total)
+            }
+            if (read == C.RESULT_END_OF_INPUT) break
+            total += read
+            if (total > MAX_SUBTITLE_BYTES) {
+                DataSourceUtil.closeQuietly(upstream)
+                return serveEmptySubtitle(uri, total)
+            }
+            out.write(chunk, 0, read)
+        }
+        val body = out.toByteArray()
+        payload = body
+        payloadPosition = 0
+        DiagnosticsLog.d("Player", "字幕缓冲完成 ${body.size / 1024}KB：${uri.encodedPath}")
+        return body.size.toLong()
+    }
+
+    /** 用一条同格式的空字幕替代超限内容，保证解析器不报错、视频不受影响。 */
+    private fun serveEmptySubtitle(uri: Uri, size: Long): Long {
+        val empty = if (uri.encodedPath?.endsWith("/ass", ignoreCase = true) == true) {
+            EMPTY_ASS
+        } else {
+            EMPTY_VTT
+        }
+        payload = empty
+        payloadPosition = 0
+        DiagnosticsLog.w(
+            "Player",
+            "字幕过大（${size / MEGABYTE}MB，上限 ${MAX_SUBTITLE_BYTES / MEGABYTE}MB），" +
+                "已跳过该条字幕，视频继续播放：${uri.encodedPath}",
+        )
+        return empty.size.toLong()
+    }
+}
+
 private fun EngineMedia.toMediaItem(): MediaItem {
     val subtitleConfigurations = subtitles
         .filter { it.url.isNotBlank() || it.assUrl != null }
         .map { subtitle ->
-            // ASS/SSA 直接交给 Media3 的 SsaParser：它能还原行内颜色、粗体、
-            // 斜体、下划线、删除线和位置；服务端压平的 WebVTT 只剩纯文本。
-            val assUrl = subtitle.assUrl
-            val source = assUrl ?: subtitle.url
+            // 系统内核统一用服务端压平后的 WebVTT。
+            //
+            // 直接把原始 ASS 交给 SsaParser 时，每个事件都会生成带样式 span 的
+            // cue，整份文件在内存里会放大好几倍；字幕一大（弹幕/特效字幕
+            // 少则十几 MB）就能把 256MB 的堆顶穿。字体、描边和特效本来也只有
+            // LibVLC 的 libass 能还原，VTT 在这条渲染链路上已经够用。
+            val useAss = subtitle.url.isBlank()
+            val source = if (useAss) subtitle.assUrl!! else subtitle.url
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(source))
-                .setMimeType(if (assUrl != null) MimeTypes.TEXT_SSA else MimeTypes.TEXT_VTT)
+                .setMimeType(if (useAss) MimeTypes.TEXT_SSA else MimeTypes.TEXT_VTT)
                 .setLanguage(subtitle.language?.takeIf { it.isNotBlank() })
                 .setLabel(subtitle.label)
                 .build()
