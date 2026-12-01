@@ -26,12 +26,13 @@ MeBox 的原生 Android 客户端（Kotlin + Jetpack Compose）。
   支持画中画、锁屏、下一集，播放结束后倒计时自动接下一集（可取消）
 - 纯直连播放：服务端只返回 `/api/stream/:id` 直链，App 在设备本地解码，不请求
   HLS、服务端转码或字幕烧录；解码能力只用于起播提示，失败时提示切换播放内核
-- 字幕：内嵌文本字幕由 ExoPlayer 直接从视频容器解析并渲染；外挂字幕通过服务端
-  转成 WebVTT 后加载。PGS/DVD 等图片字幕 App 无法渲染，不会出现在字幕列表
+- 字幕：内嵌文本字幕由 ExoPlayer 直接从视频容器解析并渲染；外挂字幕由当前内核
+  自己下载，系统内核按服务端压平的 WebVTT 绘制，LibVLC 交给 libass。
+  PGS/DVD 等图片字幕 App 无法渲染，不会出现在字幕列表
 - ASS/SSA 样式：服务端的 WebVTT 接口会剥掉样式，App 额外请求
-  `/api/subtitles/:id/ass` 拿到原始 ASS。系统解码内核用 Media3 的 SsaParser
-  还原行内颜色、粗体、斜体、下划线和位置；LibVLC 内核由 libass 进一步还原
-  字体、描边、定位与淡入淡出。
+  `/api/subtitles/:id/ass` 拿到原始 ASS。LibVLC 内核由 libass 还原字体、描边、
+  定位与淡入淡出；系统内核只用压平后的 WebVTT（不再经过 Media3 的
+  `SsaParser`/`SubtitleExtractor`，避免外挂字幕把 Java 堆撑爆）。
 - 断点续播：播放中每 5 秒写本地缓存，每 15 秒同步服务端；暂停/退出/播完立即上报
 - VR / 全景播放：播放页「齿轮设置 → VR / 全景」支持 360°/180° 投影、单目/左右（SBS）/
   上下（TB）立体格式、手机全屏与头显双眼分屏；头部追踪优先使用游戏旋转矢量传感器，

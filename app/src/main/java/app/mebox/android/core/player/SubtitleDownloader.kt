@@ -16,11 +16,15 @@ import kotlin.coroutines.resumeWithException
  * 用 App 的 OkHttp 网络栈下载外挂字幕，原始 ASS 字节不做转换。
  * 返回的本地文件由播放会话持有并清理；取消、HTTP 失败和超大响应不会残留半文件。
  * 每条请求有独立期限，避免字幕占住 VLC 的输入线程或无限下载。
+ *
+ * @param preferAss LibVLC 需要原始 ASS（libass 自己还原样式）；系统内核自己解析
+ *   WebVTT，传 false 走服务端压平后的 `url`。
  */
 internal class SubtitleDownloader(
     client: OkHttpClient,
     private val directory: File,
     private val maxBytes: Long = 8L * 1024 * 1024,
+    private val preferAss: Boolean = true,
 ) {
     private val client = client.newBuilder()
         .callTimeout(20, TimeUnit.SECONDS)
@@ -29,8 +33,9 @@ internal class SubtitleDownloader(
         .build()
 
     suspend fun download(subtitle: EngineSubtitle): File = suspendCancellableCoroutine { continuation ->
+        val target = if (preferAss) subtitle.assUrl ?: subtitle.url else subtitle.url
         val request = Request.Builder()
-            .url(subtitle.assUrl ?: subtitle.url)
+            .url(target)
             .header("User-Agent", APP_USER_AGENT)
             .build()
         val call = client.newCall(request)
@@ -52,7 +57,7 @@ internal class SubtitleDownloader(
                             throw IOException("无法创建字幕缓存目录")
                         }
                         val local = File.createTempFile(
-                            "mebox-subtitle-", if (subtitle.assUrl != null) ".ass" else ".vtt", directory,
+                            "mebox-subtitle-", suffixFor(target), directory,
                         )
                         file = local
                         body.byteStream().use { input ->
@@ -85,4 +90,8 @@ internal class SubtitleDownloader(
             }
         })
     }
+
+    /** 临时文件后缀只影响日志和排查；`/ass` 端点返回原始 ASS，其余都是 VTT。 */
+    private fun suffixFor(url: String): String =
+        if (url.substringBefore('?').endsWith("/ass", ignoreCase = true)) ".ass" else ".vtt"
 }

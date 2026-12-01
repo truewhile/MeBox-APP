@@ -31,6 +31,12 @@
       服务器；应用层仍只允许对当前配置的服务器来源使用明文，不会把
       Authorization 发往其它主机。
     -->
+    <!--
+      largeHeap 是外挂字幕 OOM 的兜底：播放器自身的采样缓冲、弹幕模型和图片
+      缓存共用同一个堆，Android 默认的 256MB 增长上限在番剧逐句字幕下会很紧。
+      真正减少占用的是内核侧（外挂字幕不再经过 Media3 的 SubtitleExtractor），
+      这里只是把上限从 256MB 提到设备允许的更大值。
+    -->
     <application
         android:name=".MeBoxApplication"
         android:allowBackup="false"
@@ -41,6 +47,7 @@
         android:banner="@drawable/tv_banner"
         android:supportsRtl="true"
         android:theme="@style/Theme.MeBox"
+        android:largeHeap="true"
         android:usesCleartextTraffic="true">
 
         <activity

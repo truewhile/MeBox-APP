@@ -28,7 +28,7 @@ data class EngineSubtitle(
     val language: String? = null,
     /**
      * ASS/SSA 原文件地址。支持 libass 的内核（LibVLC）优先使用它渲染原始样式；
-     * 不支持的内核忽略该字段，退回 [url]（WebVTT）。
+     * 系统内核忽略该字段，自己下载并解析 [url]（服务端压平后的 WebVTT）。
      */
     val assUrl: String? = null,
 )

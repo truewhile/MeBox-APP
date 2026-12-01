@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Surface
 import android.view.View
@@ -21,6 +23,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -47,8 +50,17 @@ import app.mebox.android.core.media.SubtitleLabel
 import app.mebox.android.core.network.APP_USER_AGENT
 import app.mebox.android.core.player.vr.VrSettings
 import app.mebox.android.core.player.vr.VrVideoView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -107,6 +119,46 @@ class ExoVideoPlayerEngine(
     /** 轨道 id -> ExoPlayer 的覆盖规则；`onTracksChanged` 时重建。 */
     private var overrides: Map<String, TrackSelectionOverride> = emptyMap()
 
+    /**
+     * 外挂字幕完全由本内核负责：自己下载 WebVTT、解析成紧凑时间轴、按播放位置
+     * 喂给字幕视图。见 [VttSubtitleTrack] 的注释，Media3 的外挂字幕管线会把
+     * 同一份字幕在堆里放大成两三份，番剧逐句字幕足以触发 OOM。
+     */
+    private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val subtitleDownloader by lazy(LazyThreadSafetyMode.NONE) {
+        SubtitleDownloader(
+            client = httpClient ?: OkHttpClient(),
+            directory = File(context.cacheDir, "exo-subtitles"),
+            maxBytes = MAX_RENDERED_SUBTITLE_BYTES,
+            preferAss = false,
+        )
+    }
+    private val cueHandler = Handler(Looper.getMainLooper())
+
+    /** 当前选中的外挂字幕下标（对应 `EngineMedia.subtitles`）；-1 表示没有。 */
+    private var externalSubtitleIndex: Int = -1
+    private var externalTimeline: VttSubtitleTrack? = null
+    private var externalJob: Job? = null
+
+    /** 上一次绘制的字幕文本，避免每帧重复 `setCues` 触发无谓排版。 */
+    private var shownCueKey: String = ""
+
+    /** 最近一次从 Media3 收到的轨道，用于选中状态变化后重发完整轨道列表。 */
+    private var playerVideoTracks: List<EngineTrack> = emptyList()
+    private var playerAudioTracks: List<EngineTrack> = emptyList()
+    private var playerTextTracks: List<EngineTrack> = emptyList()
+
+    /** 外挂字幕按位置推进；只在播放中运行，字幕变化是离散的，200ms 足够。 */
+    private val cueTicker = object : Runnable {
+        override fun run() {
+            if (released) return
+            updateExternalCues()
+            if (externalTimeline != null && player.isPlaying) {
+                cueHandler.postDelayed(this, CUE_TICK_MS)
+            }
+        }
+    }
+
     // 用 lazy 延迟到构造完成后再创建 ExoPlayer：playerListener 在下方声明，
     // 若在属性初始化阶段直接 addListener(playerListener)，此时它仍是 null，
     // Media3 的 addListener 会立刻抛 NullPointerException。
@@ -126,8 +178,9 @@ class ExoVideoPlayerEngine(
         }
         ExoPlayer.Builder(appContext, renderersFactory)
             .setLoadControl(videoLoadControl())
-            // 外挂字幕会被整份读进内存再解析：超大文件必须先挡掉，否则
-            // 一次加载就能把 256MB 的堆顶穿（见 SubtitleSizeGuardDataSource）。
+            // 外挂字幕已经由内核自己下载和绘制，不再经过这里；字幕大小保护
+            // 仍然保留，作为 Media3 内部再次请求 /api/subtitles/ 时的兜底
+            // （见 SubtitleSizeGuardDataSource）。
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(guardedDataSourceFactory(dataSourceFactory)),
             )
@@ -275,6 +328,12 @@ class ExoVideoPlayerEngine(
 
         override fun onIsPlayingChanged(playing: Boolean) {
             listener?.onPlayingChanged(playing)
+            if (playing) {
+                if (externalTimeline != null) startCueTicker()
+            } else {
+                // 暂停时补一次，保证画面上是暂停位置的字幕。
+                updateExternalCues()
+            }
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
@@ -286,6 +345,9 @@ class ExoVideoPlayerEngine(
         }
 
         override fun onCues(cueGroup: CueGroup) {
+            // 外挂字幕由 [externalTimeline] 自己驱动；内嵌字幕仍然走 Media3 的
+            // cue 回调。两者不会同时生效：选中外挂字幕时会禁用容器内的文本轨。
+            if (externalSubtitleIndex >= 0) return
             // 双语字幕会把中文、日文各下发成一条 cue，同一位置逐条绘制会重叠；
             // 合并成一条多行 cue 后再交给 SubtitleView 排版。
             val cues = stackSubtitleCues(cueGroup.cues)
@@ -335,7 +397,7 @@ class ExoVideoPlayerEngine(
             val view = existing ?: VrVideoView(context).also { created ->
                 vrView = created
                 created.onSurfaceTextureReady = ::bindVrSurface
-                created.setCues(stackSubtitleCues(player.currentCues.cues))
+                created.setCues(currentCues())
             }
             view.setSettings(vr)
             host.removeAllViews()
@@ -451,7 +513,7 @@ class ExoVideoPlayerEngine(
         }
         subtitleOverlay = overlay
         // 画面挂载时可能刚好播到一条字幕中间，先把当前的 cue 补上。
-        overlay.setCues(stackSubtitleCues(player.currentCues.cues))
+        overlay.setCues(currentCues())
     }
 
     private fun subtitleCaptionStyle(): CaptionStyleCompat = CaptionStyleCompat(
@@ -497,6 +559,8 @@ class ExoVideoPlayerEngine(
         if (media.mediaId != pendingMedia?.mediaId) {
             proxyAttempted = false
             refreshAttempted = false
+            // 换集后旧字幕的时间轴和临时文件都不再属于这一次播放。
+            closeExternalSubtitle()
         }
         pendingMedia = media
         pendingStartMs = startPositionMs.coerceAtLeast(0L)
@@ -543,6 +607,8 @@ class ExoVideoPlayerEngine(
     override fun seekTo(positionMs: Long) {
         if (released) return
         player.seekTo(positionMs.coerceAtLeast(0L))
+        // 拖动后立刻换成新位置的字幕，不等下一个 tick。
+        updateExternalCues()
     }
 
     override fun retry() {
@@ -583,6 +649,20 @@ class ExoVideoPlayerEngine(
 
     override fun selectTextTrack(trackId: String?) {
         if (released) return
+        // 外挂字幕由本内核下载并绘制，id 形如 ext-sub:1；容器内字幕仍交给 Media3。
+        if (trackId != null && trackId.startsWith(EXTERNAL_SUBTITLE_PREFIX)) {
+            val index = trackId.removePrefix(EXTERNAL_SUBTITLE_PREFIX).toIntOrNull()
+            if (index == null) return
+            disablePlayerTextTracks()
+            // 重复选中同一条时不再重新下载；上次失败（没有时间轴）则允许重试。
+            if (index == externalSubtitleIndex && externalTimeline != null) {
+                emitTracks()
+                return
+            }
+            loadExternalSubtitle(index)
+            return
+        }
+        closeExternalSubtitle()
         val parameters = player.trackSelectionParameters.buildUpon()
         if (trackId == null) {
             parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -593,6 +673,112 @@ class ExoVideoPlayerEngine(
             overrides[trackId]?.let { parameters.setOverrideForType(it) }
         }
         player.trackSelectionParameters = parameters.build()
+        emitTracks()
+    }
+
+    /** 关闭容器内的文本轨，避免和外挂字幕同时绘制两套字幕。 */
+    private fun disablePlayerTextTracks() {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
+    }
+
+    /**
+     * 选中并加载一条外挂字幕。
+     *
+     * 只下载、解析自己选中的那一条：Media3 之前会把所有
+     * `SubtitleConfiguration` 都挂成轨道，堆占用跟着整份字幕走。
+     */
+    private fun loadExternalSubtitle(index: Int) {
+        val media = pendingMedia ?: return
+        val subtitle = media.subtitles.getOrNull(index) ?: return
+        externalJob?.cancel()
+        externalJob = null
+        externalTimeline = null
+        externalSubtitleIndex = index
+        cueHandler.removeCallbacks(cueTicker)
+        clearCues()
+        // 先让界面切换选中标记，再等下载完成。
+        emitTracks()
+        if (subtitle.url.isBlank()) {
+            DiagnosticsLog.w("Player", "字幕 ${subtitle.label} 没有 WebVTT 地址，已跳过")
+            return
+        }
+        externalJob = subtitleScope.launch {
+            val file = try {
+                subtitleDownloader.download(subtitle)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DiagnosticsLog.w("Player", "字幕下载失败 ${subtitle.label}", error)
+                return@launch
+            }
+            try {
+                val body = withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) }
+                val timeline = withContext(Dispatchers.Default) {
+                    VttSubtitleTrack.parse(body.removePrefix("\uFEFF"))
+                }
+                // 下载期间用户可能已经换了一条或关了字幕。
+                if (released || externalSubtitleIndex != index) return@launch
+                externalTimeline = timeline
+                // cue 条数、文件大小和堆占用放在一起，下次闪退能直接对上规模。
+                DiagnosticsLog.i(
+                    "Player",
+                    "字幕就绪 ${subtitle.label} cues=${timeline.cueCount} " +
+                        "size=${file.length() / 1024}KB ${DiagnosticsLog.heapSummary()}",
+                )
+                updateExternalCues()
+                startCueTicker()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DiagnosticsLog.w("Player", "字幕解析失败 ${subtitle.label}", error)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private fun closeExternalSubtitle() {
+        externalJob?.cancel()
+        externalJob = null
+        externalTimeline = null
+        externalSubtitleIndex = -1
+        cueHandler.removeCallbacks(cueTicker)
+        clearCues()
+    }
+
+    private fun startCueTicker() {
+        cueHandler.removeCallbacks(cueTicker)
+        cueHandler.post(cueTicker)
+    }
+
+    /** 按当前位置重绘外挂字幕；文本没变化时不动视图，避免每 200ms 重排一次。 */
+    private fun updateExternalCues() {
+        val timeline = externalTimeline ?: return
+        val cues = stackSubtitleCues(timeline.cuesAt(player.currentPosition))
+        val key = cues.joinToString("\u0000") { it.text?.toString().orEmpty() }
+        if (key == shownCueKey) return
+        shownCueKey = key
+        subtitleOverlay?.setCues(cues)
+        vrView?.setCues(cues)
+    }
+
+    private fun clearCues() {
+        shownCueKey = ""
+        subtitleOverlay?.setCues(emptyList())
+        vrView?.setCues(emptyList())
+    }
+
+    /** 画面重新挂载时要补的 cue：外挂字幕看时间轴，内嵌字幕看 Media3 的当前 cue。 */
+    private fun currentCues(): List<Cue> {
+        val timeline = externalTimeline
+        return if (timeline != null) {
+            stackSubtitleCues(timeline.cuesAt(player.currentPosition))
+        } else {
+            stackSubtitleCues(player.currentCues.cues)
+        }
     }
 
     override fun playbackState(): EnginePlaybackState = when (player.playbackState) {
@@ -616,6 +802,9 @@ class ExoVideoPlayerEngine(
     override fun release() {
         if (released) return
         released = true
+        // 先停掉字幕下载/推进和临时文件，再释放播放器。
+        closeExternalSubtitle()
+        subtitleScope.cancel()
         player.removeListener(playerListener)
         playerView?.player = null
         subtitleOverlay?.let { overlay ->
@@ -674,9 +863,37 @@ class ExoVideoPlayerEngine(
         }
 
         overrides = newOverrides
+        playerVideoTracks = video
+        playerAudioTracks = audio
+        playerTextTracks = text
+        emitTracks()
+    }
+
+    /** 把容器内的轨道和本内核自己管理的外挂字幕一起发给界面。 */
+    private fun emitTracks() {
         listener?.onTracksChanged(
-            EngineTracks(video = video, audio = audio, text = text),
+            EngineTracks(
+                video = playerVideoTracks,
+                audio = playerAudioTracks,
+                text = playerTextTracks + externalTextTracks(),
+            ),
         )
+    }
+
+    /** 外挂字幕的轨道条目：id 使用固定前缀，`selectTextTrack` 据此分流。 */
+    private fun externalTextTracks(): List<EngineTrack> {
+        val media = pendingMedia ?: return emptyList()
+        if (media.subtitles.isEmpty()) return emptyList()
+        return media.subtitles.mapIndexedNotNull { index, subtitle ->
+            if (subtitle.url.isBlank()) return@mapIndexedNotNull null
+            EngineTrack(
+                id = EXTERNAL_SUBTITLE_PREFIX + index,
+                label = subtitle.label,
+                type = EngineTrackType.TEXT,
+                selected = index == externalSubtitleIndex,
+                language = subtitle.language,
+            )
+        }
     }
 
     private fun EngineResizeMode.toExoValue(): Int = when (this) {
@@ -689,8 +906,22 @@ class ExoVideoPlayerEngine(
 /** 视频采样缓冲上限；见 [ExoVideoPlayerEngine.videoLoadControl]。 */
 private const val VIDEO_BUFFER_BYTES = 32 * 1024 * 1024
 
-/** 外挂字幕的读取上限；见 [SubtitleSizeGuardDataSource]。 */
-private const val MAX_SUBTITLE_BYTES = 8L * 1024 * 1024
+/**
+ * 外挂字幕的读取上限。
+ *
+ * 服务端压平后的 VTT 一集通常几百 KB；上限从 8MB 收到 2MB，配合
+ * [VttSubtitleTrack.MAX_CUES] 一起挡住畸形字幕把堆撑爆的可能。
+ */
+private const val MAX_SUBTITLE_BYTES = 2L * 1024 * 1024
+
+/** 自己解析的外挂字幕上限；与 [MAX_SUBTITLE_BYTES] 保持一致。 */
+private const val MAX_RENDERED_SUBTITLE_BYTES = MAX_SUBTITLE_BYTES
+
+/** 外挂字幕轨 id 前缀；见 [ExoVideoPlayerEngine.selectTextTrack]。 */
+private const val EXTERNAL_SUBTITLE_PREFIX = "ext-sub:"
+
+/** 外挂字幕的位置轮询间隔；字幕是按时间离散出现的，200ms 足够跟手。 */
+private const val CUE_TICK_MS = 200L
 
 private const val MEGABYTE = 1024L * 1024L
 
@@ -841,25 +1072,17 @@ private class SubtitleSizeGuardDataSource(
     }
 }
 
-private fun EngineMedia.toMediaItem(): MediaItem {
-    val subtitleConfigurations = subtitles
-        .filter { it.url.isNotBlank() || it.assUrl != null }
-        .map { subtitle ->
-            // 系统内核统一用服务端压平后的 WebVTT。
-            //
-            // 直接把原始 ASS 交给 SsaParser 时，每个事件都会生成带样式 span 的
-            // cue，整份文件在内存里会放大好几倍；字幕一大（弹幕/特效字幕
-            // 少则十几 MB）就能把 256MB 的堆顶穿。字体、描边和特效本来也只有
-            // LibVLC 的 libass 能还原，VTT 在这条渲染链路上已经够用。
-            val useAss = subtitle.url.isBlank()
-            val source = if (useAss) subtitle.assUrl!! else subtitle.url
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(source))
-                .setMimeType(if (useAss) MimeTypes.TEXT_SSA else MimeTypes.TEXT_VTT)
-                .setLanguage(subtitle.language?.takeIf { it.isNotBlank() })
-                .setLabel(subtitle.label)
-                .build()
-        }
-    return MediaItem.Builder()
+/**
+ * 只把视频本身交给 Media3。
+ *
+ * 外挂字幕不再挂成 `SubtitleConfiguration`：Media3 会用 `SubtitleExtractor`
+ * 把整份字幕解析成 cue、再编码成 Bundle/Parcel 存一份备用副本，播放线程还要
+ * 解码回 `Cue` 对象，同一份字幕在堆里同时存在两三份（2026-12-02 的闪退栈就落在
+ * `TextRenderer.readAndDecodeCuesWithTiming`）。外挂字幕改由
+ * [ExoVideoPlayerEngine] 自己下载和绘制，见 `VttSubtitleTrack`。
+ */
+private fun EngineMedia.toMediaItem(): MediaItem =
+    MediaItem.Builder()
         .setUri(url)
         .apply {
             // 网盘直链的播放地址常量可能没有 .m3u8 后缀；显式标注类型，
@@ -870,9 +1093,7 @@ private fun EngineMedia.toMediaItem(): MediaItem {
         }
         .setMediaId(mediaId)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-        .setSubtitleConfigurations(subtitleConfigurations)
         .build()
-}
 
 private fun videoLabel(format: Format, index: Int): String {
     val height = format.height

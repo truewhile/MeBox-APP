@@ -181,8 +181,11 @@ ExoPlayer 的触发条件是 `ERROR_CODE_IO_BAD_HTTP_STATUS`；LibVLC 在打开�
 
 - App 对 `codec=ass/ssa` 或 `delivery=ass` 的轨道额外生成
   `/api/subtitles/:id/ass?path=...` 地址（`PlaybackUrls.assSubtitleUrl`）。
-- ExoPlayer 用 `MimeTypes.TEXT_SSA` 加载该地址，由 Media3 的 `SsaParser`
-  还原行内颜色、粗体、斜体、下划线和位置（不支持自定义字体、描边与复杂特效）。
+- **系统内核不再把外挂字幕交给 Media3**：`MediaItem` 里不带
+  `SubtitleConfiguration`，外挂字幕由 `ExoVideoPlayerEngine` 用共享 OkHttp
+  下载 `url`（压平后的 WebVTT），用 `core/player/VttSubtitleTrack.kt` 解析成
+  「开始/结束/文本」三条数组，再按播放位置二分查找、喂给现有的
+  `SubtitleView` 覆盖层（VR 下同时喂 `VrVideoView`）。
 - LibVLC 在视频起播后用共享 OkHttp 客户端下载原始 ASS，把本地文件作为
   subtitle slave 加入，由 libass 按原样式渲染；有多条字幕时先下载偏好匹配的一条。
 - 字幕面板在系统内核下会提示并给出「切换到 LibVLC 渲染 ASS 样式」入口。
@@ -190,9 +193,31 @@ ExoPlayer 的触发条件是 `ERROR_CODE_IO_BAD_HTTP_STATUS`；LibVLC 在打开�
   位置绘制，两条都落在默认底部坐标时会互相重叠。App 用
   `core/player/SubtitleCueStacker.kt` 把位置相同（行位置、锚点、对齐方式一致）
   的并发 cue 合并成一条多行 cue，再由 `SubtitleView` 正常排版；位置不同的
-  顶部注释等 cue 不受影响。
+  顶部注释等 cue 不受影响。外挂字幕同样经过这个合并步骤。
+- 容器内嵌字幕仍由 Media3 解析和绘制，未做改动。
 - 字体依赖设备上可用的字体集合；ASS 里指定的非常用字体找不到时会被替换，
-  但颜色、位置、描边等样式仍然生效。
+  但颜色、位置、描边等样式仍然生效（LibVLC）。
+
+### 2026-12-02：外挂字幕 OOM
+
+当日日志里 ExoPlayer 内核在「字幕缓冲完成 737KB」后 0.5–2.5 秒闪退，崩溃栈是
+`TextRenderer.readAndDecodeCuesWithTiming → CueDecoder.decode → Cue.fromBundle`
+的 `OutOfMemoryError`；同一时段 `subtitles=0` 的会话播了半小时没有异常，可以确认
+是外挂字幕触发的堆耗尽，而不是解码或网络问题。
+
+原因是 Media3 1.7.1 默认 `parseSubtitlesDuringExtraction=true`：外挂字幕整份读入
+`SubtitleExtractor`，一次解析出全部 cue，再逐组用 `CueEncoder` 编码成
+Bundle/Parcel 字节数组留一份备查（拖动进度用），播放线程还要解码回 `Cue`；
+同一份字幕在 Java 堆里同时存在两三份，番剧的逐句/特效字幕条数一多就顶穿
+256MB 的堆。
+
+修复：外挂字幕改由内核自己持有（见上文），堆里只剩一份文本数组，规模与
+LibVLC/libass 一致；同时 `AndroidManifest.xml` 加 `largeHeap` 作为兜底，并把
+字幕读取上限从 8MB 收到 2MB、单条字幕最多解析 20000 条 cue。
+
+验证方式：日志新增「字幕就绪 … cues=N size=…KB heap=…」，可以直接对比修改前后
+的字幕条数和堆占用。
+
 
 ## 字幕自动加载
 
@@ -245,6 +270,7 @@ ExoPlayer 的触发条件是 `ERROR_CODE_IO_BAD_HTTP_STATUS`；LibVLC 在打开�
 - `core/player/VideoPlayerEngineFactory.kt`
 - `core/player/PlaybackStartupWatchdog.kt`：按进展判断起播超时（纯 Kotlin，带单元测试）
 - `core/player/PlaybackSubtitleLoader.kt`：视频起播后的字幕会话、选择与取消（带单元测试）
+- `core/player/VttSubtitleTrack.kt`：系统内核自己解析/查找外挂 WebVTT 字幕（带单元测试）
 - `core/player/SubtitleDownloader.kt`：有期限和大小限制的原始字幕下载（带单元测试）
 - `core/player/PlaybackNetworkFallback.kt`：CDN 回退白名单与日志脱敏（带单元测试）
 - `core/player/vr/VrMode.kt`：投影/立体/显示方式、自动识别与参数展开（纯 Kotlin，带单元测试）
