@@ -134,10 +134,10 @@ internal object PlayerGlyph {
     /**
      * Material 画板系数。
      *
-     * 实测：24dp 画板里 iconfont 的笔画只占 17~18dp（下载/画质这类），
-     * 放大到 24/17.5 后可见尺寸才等于基准值。
+     * 实测：24dp 画板里 iconfont 的笔画只占 15.9~17.5dp（下载 18.2、画质 17.1），
+     * 放大到 24/15.9 后可见高度才等于基准值。
      */
-    private const val BoardRatio = 24f / 17.5f
+    private const val BoardRatio = 24f / 15.9f
 
     /** 关闭（X）的叉号在画板里只占约 12dp。 */
     private const val CloseInk = 12f / 24f
