@@ -134,19 +134,16 @@ internal object PlayerGlyph {
     /**
      * Material 画板系数。
      *
-     * 实测：24dp 画板里 iconfont 的笔画只占 15.9~17.5dp（下载 18.2、画质 17.1），
-     * 放大到 24/15.9 后可见高度才等于基准值。
+     * 实测：24dp 画板里 iconfont 的笔画高度只有 16~18dp（下载 18.2、画质 17.1，
+     * 按盒子 26.4dp 反推），放大到 24/16.1 后可见高度才等于基准值。
      */
-    private const val BoardRatio = 24f / 15.9f
+    private const val BoardRatio = 24f / 16.1f
 
     /** 关闭（X）的叉号在画板里只占约 12dp。 */
     private const val CloseInk = 12f / 24f
 
-    /** 字幕气泡在画布里只占 0.12–0.88 这一段。 */
-    private const val BubbleRatio = 0.76f
-
-    /** 气泡描边约占画布的 0.075，外沿会再胖一圈，换算时一并扣掉。 */
-    private const val BubbleStroke = 0.075f
+    /** 字幕气泡：气泡本体加描边约占画布的 0.88，画布按这个比例反算。 */
+    private const val BubbleFill = 0.88f
 
     /** 速度仪表的圆弧按「半径减笔宽」绘制，外沿只有画布的 0.9。 */
     private const val GaugeInk = 0.9f
@@ -174,12 +171,11 @@ internal object PlayerGlyph {
 
     /** 圆底内部图形：约为外径的 62%，与圆环之间留出呼吸位。 */
     fun ringInk(ringDiameter: Dp): Dp = ringDiameter * 0.62f
-
     /** 速度仪表：圆弧外沿只到画布的九成，画布按 0.9 反算。 */
     fun gaugeInk(ink: Dp): Dp = ink / GaugeInk
 
-    /** 字幕气泡：气泡加描边共占画布的 0.835，画布按这个比例反算。 */
-    fun bubbleInk(ink: Dp): Dp = ink / (BubbleRatio + BubbleStroke)
+    /** 字幕气泡：气泡加描边占画布的 0.88，画布按这个比例反算。 */
+    fun bubbleInk(ink: Dp): Dp = ink / BubbleFill
 
     /** 白底圆形传输键（上一集/快退/快进/下一集）里的矢量图标盒子。 */
     fun transportBox(tv: Boolean): Dp = box(if (tv) 24.dp else 17.dp)
