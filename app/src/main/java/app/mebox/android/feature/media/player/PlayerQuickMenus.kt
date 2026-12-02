@@ -95,7 +95,8 @@ fun PlayerQuickMenuCard(
     modifier: Modifier = Modifier,
 ) {
     val tv = LocalPlayerIsTv.current
-    // 字幕轨道的名称较长（「简体中文(ASS)（外挂）· ASS 样式」），横向要多留一点。
+    // 字幕轨道的名称较长（「简体中文(ASS)（外挂）· ASS 样式」），横向要多留一点；
+    // 1080p 横屏放得下，竖屏 393dp 宽也仍在屏幕内。
     val wide = menu == PlayerQuickMenu.SUBTITLE
     // 面板本身只负责挡住点击。这里不能用 clickable：它会变成可聚焦节点，
     // 遥控器方向键可能把焦点送到整块空白上，按 OK 反而把浮层关掉。
@@ -103,13 +104,13 @@ fun PlayerQuickMenuCard(
         modifier = modifier
             .width(
                 when {
-                    tv -> 288.dp
-                    wide -> 268.dp
+                    tv -> 340.dp
+                    wide -> 300.dp
                     else -> 232.dp
                 },
             )
             // 音轨/字幕轨道多时不能超出屏幕：电视可用高度约 400dp。
-            .heightIn(max = if (tv) 384.dp else 300.dp)
+            .heightIn(max = if (tv) 400.dp else 320.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(MenuBg)
             .pointerInput(Unit) {
