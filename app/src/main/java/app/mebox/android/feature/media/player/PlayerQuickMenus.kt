@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Vrpano
 import androidx.compose.material3.Icon
@@ -94,11 +95,19 @@ fun PlayerQuickMenuCard(
     modifier: Modifier = Modifier,
 ) {
     val tv = LocalPlayerIsTv.current
+    // 字幕轨道的名称较长（「简体中文(ASS)（外挂）· ASS 样式」），横向要多留一点。
+    val wide = menu == PlayerQuickMenu.SUBTITLE
     // 面板本身只负责挡住点击。这里不能用 clickable：它会变成可聚焦节点，
     // 遥控器方向键可能把焦点送到整块空白上，按 OK 反而把浮层关掉。
     Column(
         modifier = modifier
-            .width(if (tv) 288.dp else 232.dp)
+            .width(
+                when {
+                    tv -> 288.dp
+                    wide -> 268.dp
+                    else -> 232.dp
+                },
+            )
             // 音轨/字幕轨道多时不能超出屏幕：电视可用高度约 400dp。
             .heightIn(max = if (tv) 384.dp else 300.dp)
             .clip(RoundedCornerShape(16.dp))
@@ -184,6 +193,20 @@ fun PlayerQuickMenuCard(
                     onClick = { onSelectSubtitle(null) },
                     modifier = firstFocusModifier,
                 )
+                // 字幕轨道（含远程/外挂字幕）直接铺在第一级，和音轨列表同层级：
+                // 以前只能进「字幕设置」里翻，切一条字幕要绕两层菜单。
+                if (subtitleTracks.isNotEmpty()) {
+                    MenuDivider()
+                    subtitleTracks.forEach { track ->
+                        MenuRow(
+                            icon = Icons.Outlined.Subtitles,
+                            label = track.label,
+                            detail = track.detail,
+                            selected = !subtitleOff && track.selected,
+                            onClick = { onSelectSubtitle(track.id) },
+                        )
+                    }
+                }
                 MenuDivider()
                 MenuRow(
                     icon = Icons.Outlined.Search,

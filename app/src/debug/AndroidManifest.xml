@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- 仅供本地视觉核对：用假数据渲染播放页外壳，不会进入 release 构建。 -->
+        <activity
+            android:name=".feature.media.player.PlayerChromePreviewActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.MeBox" />
+    </application>
+</manifest>

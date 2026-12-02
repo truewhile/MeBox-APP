@@ -1,5 +1,9 @@
 package app.mebox.android.feature.diagnostics
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,7 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,7 +82,7 @@ fun rememberLogExport(): () -> Unit {
 }
 
 /**
- * 日志局域网下载对话框：二维码 + 地址 + 刷新。
+ * 日志局域网下载对话框：二维码 + 地址 + 一键复制 + 刷新。
  * 关闭对话框时调用方负责停止服务。
  */
 @Composable
@@ -85,6 +91,7 @@ fun LogShareDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val bitmap = remember(url) {
         url?.let { QrCodes.bitmap(it, sizePx = 640) }
     }
@@ -119,16 +126,25 @@ fun LogShareDialog(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    url ?: "请先连接 Wi-Fi 或有线网络",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+                SelectionContainer {
+                    Text(
+                        url ?: "请先连接 Wi-Fi 或有线网络",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                FilledTonalButton(
+                    enabled = url != null,
+                    onClick = { copyLogShareUrl(context, url) },
+                ) {
+                    Text("复制地址")
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "手机或电脑和设备连接同一网络后，扫码或打开上面的地址即可下载包含日志和设备信息的 ZIP。" +
-                        "关闭对话框会立即停止服务。",
+                    "手机和电脑连接同一网络后，点「复制地址」把地址发到电脑浏览器打开，" +
+                        "或直接扫码下载包含日志和设备信息的 ZIP。关闭对话框会立即停止服务。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -142,4 +158,24 @@ fun LogShareDialog(
             TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
+}
+
+/**
+ * 把日志下载地址写入系统剪贴板。
+ *
+ * Android 13 起系统会自己弹出复制提示，低版本（以及复制失败时）用 Toast 反馈。
+ */
+private fun copyLogShareUrl(context: Context, url: String?) {
+    if (url.isNullOrBlank()) return
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val copied = clipboard != null && runCatching {
+        clipboard.setPrimaryClip(ClipData.newPlainText("MeBox 日志下载地址", url))
+    }.isSuccess
+    if (!copied || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(
+            context,
+            if (copied) "下载地址已复制" else "复制失败，请长按地址手动复制",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
 }

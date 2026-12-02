@@ -115,6 +115,71 @@ private const val CHROME_SERIES_SIZE = 15f
 private const val CHROME_EPISODE_SIZE = 18f
 private const val CHROME_TECH_SIZE = 13f
 
+/**
+ * 播放页图标的统一尺寸规格。
+ *
+ * 页面里混用了四种画法：Material 矢量、Canvas 自绘、圆形描边底、纯文字。
+ * 这四者的「看得到的边」并不等于传进去的 `size`：
+ *
+ * - Material 图标的 24dp 画板里，常规图形只占约 20dp；
+ * - Canvas 自绘的图形只占画布中的某一段（字幕气泡只占 76%）；
+ * - 圆形描边底的外径才是图标本体，圆内图形还要再小一圈；
+ * - 文字按钮看的是字号。
+ *
+ * 直接共用同一个 `size` 就会出现「有的图标大、有的小」。这里以「可见图形
+ * 边长」（[ink]）为唯一基准：矢量图标按画板比例放大盒子，Canvas 按自身
+ * 占比放大画布，圆形底把这个长度再放大一点当外径。
+ */
+internal object PlayerGlyph {
+    /** Material 画板系数：图标在 24dp 画板里只占约 17.8dp，放大到这个比例才够重。 */
+    private const val BoardRatio = 24f / 17.8f
+
+    /** 关闭（X）的叉号在画板里只占约 11.2dp。 */
+    private const val CloseInk = 11.2f / 24f
+
+    /** 字幕气泡在画布里只占 0.12–0.88 这一段。 */
+    private const val BubbleRatio = 0.76f
+
+    /** 速度仪表的圆弧按「半径减笔宽」绘制，外沿只有画布的 0.9。 */
+    private const val GaugeInk = 0.9f
+
+    /**
+     * 可见图形边长：顶栏与右下入口用同一个值。
+     *
+     * 横屏 22dp、竖屏 20dp、电视 30dp。改动前各入口分别写 21/23/24/25/26/28，
+     * 并排时肉眼就能看出大小不一。
+     */
+    fun ink(tv: Boolean, landscape: Boolean): Dp = when {
+        tv -> 30.dp
+        landscape -> 22.dp
+        else -> 20.dp
+    }
+
+    /** 矢量图标：盒子按 24/20 放大，可见图形正好等于 [ink]。 */
+    fun box(ink: Dp): Dp = ink * BoardRatio
+
+    /** 关闭键：X 的笔画范围更小，按 24/14 单独换算盒子。 */
+    fun closeBox(ink: Dp): Dp = ink * 0.85f * CloseRatio
+
+    /** 圆形描边底的外径：细圆环比实心图形略大一点才等重。 */
+    fun ring(ink: Dp): Dp = ink * 1.15f
+
+    /** 圆底内部图形：约为外径的 62%，与圆环之间留出呼吸位。 */
+    fun ringInk(ringDiameter: Dp): Dp = ringDiameter * 0.62f
+
+    /** 速度仪表：圆弧外沿只到画布的九成，画布按 0.9 反算。 */
+    fun gaugeInk(ink: Dp): Dp = ink / GaugeInk
+
+    /** 字幕气泡：气泡只占画布的 0.76，画布要按比例放大才和仪表等大。 */
+    fun bubbleInk(ink: Dp): Dp = ink / BubbleRatio
+
+    /** 白底圆形传输键（上一集/快退/快进/下一集）里的矢量图标盒子。 */
+    fun transportBox(tv: Boolean): Dp = box(if (tv) 24.dp else 17.dp)
+
+    /** 播放/暂停主键的图形：同组里最大，作为唯一的强主操作。 */
+    fun playGlyph(tv: Boolean): Dp = if (tv) 34.dp else 26.dp
+}
+
 @Composable
 fun PlayerTopChrome(
     landscape: Boolean,
@@ -135,11 +200,17 @@ fun PlayerTopChrome(
 ) {
     val tv = LocalPlayerIsTv.current
     val iconButtonSize = if (tv) 52.dp else if (landscape) 44.dp else 42.dp
-    val iconGlyphSize = if (tv) 28.dp else if (landscape) 24.dp else 21.dp
-    val closeIconSize = if (tv) 29.dp else 25.dp
-    val circleButtonSize = if (tv) 52.dp else if (landscape) 44.dp else 42.dp
-    val circleSize = if (tv) 36.dp else if (landscape) 30.dp else 28.dp
-    val circleGlyphSize = if (tv) 19.dp else if (landscape) 16.dp else 15.dp
+    // 所有图标都以同一个可见边长换算盒子，避免矢量图标和圆形描边图标一大一小。
+    val ink = PlayerGlyph.ink(tv, landscape)
+    val iconGlyphSize = PlayerGlyph.box(ink)
+    // 关闭键的叉号本身比常规图标小，用独立换算保持同等视觉重量。
+    val closeIconSize = PlayerGlyph.closeBox(ink)
+    val circleButtonSize = iconButtonSize
+    val circleSize = PlayerGlyph.ring(ink)
+    // 圆内图形再按同一基准缩小：矢量要换算盒子，文字直接用接近笔画的字号。
+    val circleInk = PlayerGlyph.ringInk(circleSize)
+    val circleGlyphSize = PlayerGlyph.box(circleInk)
+    val circleTextSize = (circleInk.value * 0.9f).sp
     val titleSize = if (tv) 24f else CHROME_TITLE_SIZE
     Row(
         modifier = modifier
@@ -254,8 +325,8 @@ fun PlayerTopChrome(
                             "弹",
                             color = if (danmakuEnabled) ChromeText else ChromeTextMuted,
                             style = TextStyle(
-                                fontSize = if (tv) 17.sp else 14.sp,
-                                lineHeight = if (tv) 19.sp else 16.sp,
+                                fontSize = circleTextSize,
+                                lineHeight = (circleTextSize.value * 1.1f).sp,
                                 fontWeight = FontWeight.Medium,
                             ),
                         )
@@ -335,7 +406,10 @@ fun PlayerBottomChrome(
     val episodeSize = if (tv) 21f else CHROME_EPISODE_SIZE
     val techSize = if (tv) 15f else CHROME_TECH_SIZE
     val entrySize = if (tv) 52.dp else 44.dp
-    val entryIconSize = if (tv) 28.dp else 25.dp
+    // 底部入口的四种画法（矢量 / Canvas / 圆形底 / 文字）共用同一个可见边长。
+    val entryInk = PlayerGlyph.ink(tv, landscape)
+    val entryVectorBox = PlayerGlyph.box(entryInk)
+    val entryRing = PlayerGlyph.ring(entryInk)
     if (landscape) {
         Column(
             modifier = modifier
@@ -425,7 +499,7 @@ fun PlayerBottomChrome(
                             contentDescription = "下载",
                             onClick = onDownload,
                             size = entrySize,
-                            iconSize = entryIconSize,
+                            iconSize = entryVectorBox,
                         )
                     }
                     if (settings.showQualityButton) {
@@ -434,32 +508,32 @@ fun PlayerBottomChrome(
                             contentDescription = "画质/版本",
                             onClick = onOpenQuality,
                             size = entrySize,
-                            iconSize = entryIconSize,
+                            iconSize = entryVectorBox,
                         )
                     }
                     PlayerSpeedButton(
                         contentDescription = "播放速度",
                         onClick = onOpenSpeed,
                         size = entrySize,
-                        iconSize = entryIconSize,
+                        iconSize = entryInk,
                     )
                     PlayerEpisodeCircleButton(
                         contentDescription = "分集",
                         onClick = onOpenEpisodes,
                         size = entrySize,
-                        iconSize = entryIconSize,
+                        iconSize = entryRing,
                     )
                     PlayerAudioCircleButton(
                         contentDescription = "音轨",
                         onClick = onOpenAudio,
                         size = entrySize,
-                        iconSize = entryIconSize,
+                        iconSize = entryRing,
                     )
                     PlayerSubtitleBubbleButton(
                         contentDescription = "字幕",
                         onClick = onOpenSubtitle,
                         size = entrySize,
-                        iconSize = entryIconSize,
+                        iconSize = entryInk,
                     )
                 }
             }
@@ -499,31 +573,33 @@ fun PlayerBottomChrome(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // 竖屏一行里文字入口和图标入口混排：字号跟着同一基准调，
+                // 否则「1x」比旁边 20dp 的图标明显小一圈。
                 PlayerChromeTextButton(
                     text = compactSpeedLabel(speedLabel),
                     contentDescription = "播放速度",
                     onClick = onOpenSpeed,
                     size = 46.dp,
-                    fontSize = 13.sp,
+                    fontSize = (entryInk.value * 0.66f).sp,
                 )
                 PlayerEpisodeCircleButton(
                     contentDescription = "分集",
                     onClick = onOpenEpisodes,
                     size = 46.dp,
-                    iconSize = 23.dp,
+                    iconSize = entryRing,
                 )
                 PlayerChromeIconButton(
                     icon = Icons.Outlined.GraphicEq,
                     contentDescription = "音轨",
                     onClick = onOpenAudio,
                     size = 46.dp,
-                    iconSize = 23.dp,
+                    iconSize = entryVectorBox,
                 )
                 PlayerSubtitleBubbleButton(
                     contentDescription = "字幕",
                     onClick = onOpenSubtitle,
                     size = 46.dp,
-                    iconSize = 23.dp,
+                    iconSize = entryInk,
                 )
                 if (settings.showQualityButton) {
                     PlayerChromeIconButton(
@@ -531,7 +607,7 @@ fun PlayerBottomChrome(
                         contentDescription = "画质/版本",
                         onClick = onOpenQuality,
                         size = 46.dp,
-                        iconSize = 23.dp,
+                        iconSize = entryVectorBox,
                     )
                 }
             }
@@ -559,13 +635,15 @@ fun PlayerSideChrome(
         return
     }
     Box(modifier = modifier.fillMaxSize()) {
+        // 侧边按钮与顶栏同一规格，避免左右两端图标大小不一致。
+        val sideIconSize = PlayerGlyph.box(PlayerGlyph.ink(tv = false, landscape = true))
         if (settings.showLockButton) {
             PlayerChromeIconButton(
                 icon = Icons.Outlined.LockOpen,
                 contentDescription = "锁定屏幕",
                 onClick = onLock,
                 size = 44.dp,
-                iconSize = 26.dp,
+                iconSize = sideIconSize,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset(y = (-12).dp)
@@ -578,7 +656,7 @@ fun PlayerSideChrome(
                 contentDescription = "旋转屏幕",
                 onClick = onRotate,
                 size = 44.dp,
-                iconSize = 26.dp,
+                iconSize = sideIconSize,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 52.dp),
@@ -650,7 +728,8 @@ private fun PlayerCircleTransportButton(
     val tv = LocalPlayerIsTv.current
     val outerSize = if (tv) 54.dp else 44.dp
     val innerSize = if (tv) 38.dp else 30.dp
-    val iconSize = if (tv) 20.dp else 16.dp
+    // 传输键图标也走同一个笔画基准，和底部入口、顶栏保持同一视觉重量。
+    val iconSize = PlayerGlyph.transportBox(tv)
     val shape = if (label == null) CircleShape else RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
@@ -720,7 +799,7 @@ private fun PlayerChromePlayButton(
     ) {
         PlayPauseGlyph(
             isPlaying = isPlaying,
-            modifier = Modifier.size(if (tv) 34.dp else 28.dp),
+            modifier = Modifier.size(PlayerGlyph.playGlyph(tv)),
             tint = Color.White,
             shadow = true,
         )
@@ -947,7 +1026,8 @@ fun PlayerChromeIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    iconSize: Dp = 22.dp,
+    // 默认值与顶栏/底栏同一基准换算的矢量盒子一致。
+    iconSize: Dp = PlayerGlyph.box(PlayerGlyph.ink(tv = false, landscape = true)),
     tint: Color = ChromeText,
     active: Boolean = false,
 ) {
@@ -1009,6 +1089,8 @@ fun PlayerSubtitleCircleButton(
     size: Dp = 44.dp,
     iconSize: Dp = 25.dp,
 ) {
+    // iconSize 是圆环直径；内部笔画按同一比例放大，避免三套圆底图标大小不一。
+    val ink = PlayerGlyph.ringInk(iconSize)
     PlayerCircleGlyphButton(
         contentDescription = contentDescription,
         onClick = onClick,
@@ -1016,10 +1098,10 @@ fun PlayerSubtitleCircleButton(
         size = size,
         circleSize = iconSize,
     ) {
-        Canvas(Modifier.size(iconSize)) {
-            val inset = this.size.minDimension * 0.22f
-            val lineWidth = this.size.minDimension * 0.105f
-            val gap = this.size.minDimension * 0.15f
+        Canvas(Modifier.size(ink)) {
+            val inset = this.size.minDimension * 0.10f
+            val lineWidth = this.size.minDimension * 0.135f
+            val gap = this.size.minDimension * 0.20f
             val centerY = this.size.height / 2f
             drawLine(
                 Color.White,
@@ -1055,6 +1137,7 @@ fun PlayerEpisodeCircleButton(
     size: Dp = 44.dp,
     iconSize: Dp = 25.dp,
 ) {
+    val ink = PlayerGlyph.ringInk(iconSize)
     PlayerCircleGlyphButton(
         contentDescription = contentDescription,
         onClick = onClick,
@@ -1062,12 +1145,12 @@ fun PlayerEpisodeCircleButton(
         size = size,
         circleSize = iconSize,
     ) {
-        Canvas(Modifier.size(iconSize)) {
-            val lineWidth = this.size.minDimension * 0.13f
-            val left = this.size.width * 0.27f
-            val right = this.size.width * 0.73f
+        Canvas(Modifier.size(ink)) {
+            val lineWidth = this.size.minDimension * 0.16f
+            val left = this.size.width * 0.10f
+            val right = this.size.width * 0.90f
             val centerY = this.size.height / 2f
-            val gap = this.size.height * 0.15f
+            val gap = this.size.height * 0.20f
             drawLine(
                 Color.White,
                 Offset(left, centerY - gap),
@@ -1102,7 +1185,7 @@ fun PlayerAudioCircleButton(
         size = size,
         circleSize = iconSize,
     ) {
-        Canvas(Modifier.size(iconSize * 0.62f)) {
+        Canvas(Modifier.size(PlayerGlyph.ringInk(iconSize))) {
             val bars = 5
             val gap = this.size.width / (bars + 1)
             val heights = floatArrayOf(0.35f, 0.62f, 1f, 0.62f, 0.35f)
@@ -1113,7 +1196,7 @@ fun PlayerAudioCircleButton(
                     Color.White,
                     Offset(x, this.size.height / 2f - half),
                     Offset(x, this.size.height / 2f + half),
-                    strokeWidth = this.size.width * 0.09f,
+                    strokeWidth = this.size.width * 0.14f,
                     cap = StrokeCap.Round,
                 )
             }
@@ -1135,9 +1218,9 @@ fun PlayerSpeedButton(
         onClick = onClick,
         modifier = modifier,
         size = size,
-        iconSize = iconSize,
+        iconSize = PlayerGlyph.gaugeInk(iconSize),
     ) {
-        val stroke = this.size.minDimension * 0.09f
+        val stroke = this.size.minDimension * 0.10f
         val r = this.size.minDimension / 2f - stroke
         drawArc(
             color = Color.White,
@@ -1176,11 +1259,11 @@ fun PlayerSubtitleBubbleButton(
         onClick = onClick,
         modifier = modifier,
         size = size,
-        iconSize = iconSize,
+        iconSize = PlayerGlyph.bubbleInk(iconSize),
     ) {
         val w = this.size.width
         val h = this.size.height
-        val stroke = 1.8.dp.toPx()
+        val stroke = this.size.minDimension * 0.075f
         val left = w * 0.12f
         val top = h * 0.12f
         val right = w * 0.88f
@@ -1202,7 +1285,7 @@ fun PlayerSubtitleBubbleButton(
         drawPath(tail, Color.White)
         val lineLeft = w * 0.30f
         val lineRight = w * 0.70f
-        val lineStroke = 1.6.dp.toPx()
+        val lineStroke = this.size.minDimension * 0.065f
         listOf(0.33f, 0.47f, 0.61f).forEach { y ->
             drawLine(
                 color = Color.White,
