@@ -131,14 +131,22 @@ private const val CHROME_TECH_SIZE = 13f
  * 占比放大画布，圆形底把这个长度再放大一点当外径。
  */
 internal object PlayerGlyph {
-    /** Material 画板系数：图标在 24dp 画板里只占约 17.8dp，放大到这个比例才够重。 */
-    private const val BoardRatio = 24f / 17.8f
+    /**
+     * Material 画板系数。
+     *
+     * 实测：24dp 画板里 iconfont 的笔画只占 17~18dp（下载/画质这类），
+     * 放大到 24/17.5 后可见尺寸才等于基准值。
+     */
+    private const val BoardRatio = 24f / 17.5f
 
-    /** 关闭（X）的叉号在画板里只占约 11.2dp。 */
-    private const val CloseInk = 11.2f / 24f
+    /** 关闭（X）的叉号在画板里只占约 12dp。 */
+    private const val CloseInk = 12f / 24f
 
     /** 字幕气泡在画布里只占 0.12–0.88 这一段。 */
     private const val BubbleRatio = 0.76f
+
+    /** 气泡描边约占画布的 0.075，外沿会再胖一圈，换算时一并扣掉。 */
+    private const val BubbleStroke = 0.075f
 
     /** 速度仪表的圆弧按「半径减笔宽」绘制，外沿只有画布的 0.9。 */
     private const val GaugeInk = 0.9f
@@ -155,14 +163,14 @@ internal object PlayerGlyph {
         else -> 20.dp
     }
 
-    /** 矢量图标：盒子按 24/20 放大，可见图形正好等于 [ink]。 */
+    /** 矢量图标：盒子按 24/17.5 放大，可见图形正好等于 [ink]。 */
     fun box(ink: Dp): Dp = ink * BoardRatio
 
-    /** 关闭键：X 的笔画范围更小，按 24/14 单独换算盒子。 */
-    fun closeBox(ink: Dp): Dp = ink * 0.85f * CloseRatio
+    /** 关闭键：X 的笔画范围更小，按 24/12 单独换算盒子。 */
+    fun closeBox(ink: Dp): Dp = ink * 0.78f / CloseInk
 
-    /** 圆形描边底的外径：细圆环比实心图形略大一点才等重。 */
-    fun ring(ink: Dp): Dp = ink * 1.15f
+    /** 圆形描边底的外径：圆环本身就是图标本体，外径等于 [ink]。 */
+    fun ring(ink: Dp): Dp = ink
 
     /** 圆底内部图形：约为外径的 62%，与圆环之间留出呼吸位。 */
     fun ringInk(ringDiameter: Dp): Dp = ringDiameter * 0.62f
@@ -170,8 +178,8 @@ internal object PlayerGlyph {
     /** 速度仪表：圆弧外沿只到画布的九成，画布按 0.9 反算。 */
     fun gaugeInk(ink: Dp): Dp = ink / GaugeInk
 
-    /** 字幕气泡：气泡只占画布的 0.76，画布要按比例放大才和仪表等大。 */
-    fun bubbleInk(ink: Dp): Dp = ink / BubbleRatio
+    /** 字幕气泡：气泡加描边共占画布的 0.835，画布按这个比例反算。 */
+    fun bubbleInk(ink: Dp): Dp = ink / (BubbleRatio + BubbleStroke)
 
     /** 白底圆形传输键（上一集/快退/快进/下一集）里的矢量图标盒子。 */
     fun transportBox(tv: Boolean): Dp = box(if (tv) 24.dp else 17.dp)
