@@ -778,7 +778,8 @@ fun TvLibraryScreen(
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 176.dp),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 8.dp, bottom = 32.dp),
+                // 上下多留一点边距，焦点放大后不会贴边裁切。
+                contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 16.dp, bottom = 40.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {

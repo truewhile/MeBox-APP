@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import app.mebox.android.core.input.QrCodes
 import app.mebox.android.core.media.LibraryTagTab
 import app.mebox.android.core.ui.MeBoxTheme
@@ -75,6 +76,10 @@ import app.mebox.android.feature.media.MediaArtwork
  * - 遥控器方向键移动焦点，OK/Enter 触发；
  * - 获得焦点时轻微放大并绘制强调色描边；
  * - 同时保留触摸点击，方便在平板/模拟器上调试。
+ *
+ * 焦点节点与缩放层必须拆开：若把 graphicsLayer 缩放挂在 focusable 同一条
+ * Modifier 链上，Lazy 列表的 BringIntoView 会跟着缩放动画反复追边界，
+ * 电视上按方向键选中时就会整屏抖动。
  */
 @Composable
 fun TvFocusableSurface(
@@ -93,12 +98,10 @@ fun TvFocusableSurface(
         label = "tv-focus-scale",
     )
     val accent = MaterialTheme.colorScheme.primary
+    // 外层只负责布局与焦点，尺寸不随缩放变化，避免滚动容器追焦点边界。
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .zIndex(if (focused) 1f else 0f)
             .onFocusChanged {
                 focused = it.isFocused
                 onFocusChanged(it.isFocused)
@@ -124,19 +127,27 @@ fun TvFocusableSurface(
                     if (enabled) onClick()
                     enabled
                 }
-            }
-            .then(
-                if (focused) {
-                    Modifier
-                        .border(2.5.dp, accent, shape)
-                        .background(accent.copy(alpha = 0.10f), shape)
-                } else {
-                    Modifier
-                },
-            )
-            .clip(shape),
-        content = { content(focused) },
-    )
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .border(
+                    width = 2.5.dp,
+                    color = if (focused) accent else Color.Transparent,
+                    shape = shape,
+                )
+                .background(
+                    color = if (focused) accent.copy(alpha = 0.10f) else Color.Transparent,
+                    shape = shape,
+                )
+                .clip(shape),
+            content = { content(focused) },
+        )
+    }
 }
 
 /** 电视端主按钮：焦点时填充强调色。 */
@@ -327,27 +338,30 @@ fun TvPosterCard(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = if (focused) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onBackground
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
+            // 标题区固定高度，避免一行/两行、有无副标题时网格行高跳动。
+            Column(Modifier.height(52.dp)) {
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = if (focused) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onBackground
+                    },
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
