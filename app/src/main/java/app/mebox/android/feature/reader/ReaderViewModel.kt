@@ -2307,13 +2307,15 @@ class ReaderViewModel(
             when (result) {
                 is ApiResult.Success -> {
                     val value = result.value
+                    val actionError = value.error.takeIf { it.isNotBlank() }
+                    val actionNotice = value.toasts?.joinToString("；")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: if (value.ok) "操作已完成" else null
                     _state.update { state ->
                         state.copy(
                             sourceLoginBusy = false,
-                            sourceLoginError = value.error.takeIf { it.isNotBlank() },
-                            sourceLoginNotice = value.toasts?.joinToString("；")
-                                ?.takeIf { it.isNotBlank() }
-                                ?: if (value.ok) "操作已完成" else null,
+                            sourceLoginError = actionError,
+                            sourceLoginNotice = actionNotice,
                             sourceLogin = state.sourceLogin?.copy(
                                 values = value.values,
                                 cookies = value.cookies,
@@ -2323,8 +2325,18 @@ class ReaderViewModel(
                             sourceLoggedIn = state.sourceLoggedIn + (source.id to value.loggedIn),
                         )
                     }
-                    if (value.uiRefresh || !value.ok) {
-                        loadSourceLoginInternal(source.id)
+                    // 书源设置 / 段评设置 / 切换线路这类按钮会改源变量，动作结束后
+                    // 重新拉一次登录信息，面板里的源变量才会和服务端一致；不刷新的话
+                    // 框里仍是旧值，看起来像「设置没保存」。
+                    loadSourceLoginInternal(source.id)
+                    // 刷新会覆盖动作自身的错误/提示，这里把动作结果补回去。
+                    if (actionError != null || actionNotice != null) {
+                        _state.update { state ->
+                            state.copy(
+                                sourceLoginError = actionError ?: state.sourceLoginError,
+                                sourceLoginNotice = actionNotice ?: state.sourceLoginNotice,
+                            )
+                        }
                     }
                     if (value.browsers?.isNotEmpty() == true) {
                         startBrowserPolling(source.id)

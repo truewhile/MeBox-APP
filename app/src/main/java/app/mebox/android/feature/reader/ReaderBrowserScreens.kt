@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,8 +61,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -422,6 +428,21 @@ private class BrowserBridge(
     }
 }
 
+/**
+ * 底部面板的滚动保护：内容滚到顶/底之后剩下的手势与惯性不再交给面板，
+ * 避免「表单太长，往下滑想翻回去，结果整个面板被拖走关掉」。
+ * 关闭改为显式操作：右上角关闭按钮、点击遮罩或返回键；顶部拖动条也照旧可用。
+ */
+private val SourceLoginSheetScrollGuard = object : NestedScrollConnection {
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = available.copy(x = 0f)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+}
+
 /** 书源登录表单：字段由服务端 loginUi 解析，页面类登录通过宿主浏览器完成。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -442,23 +463,39 @@ internal fun ReaderSourceLoginSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 620.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding(),
+                .imePadding(),
         ) {
-            Text(
-                "书源登录",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                state.currentSource?.name
-                    ?: login?.sourceName
-                    ?: "当前书源",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
+            // 标题与关闭按钮固定在顶部：内容再长也不会滚丢上下文，
+            // 也不会只剩「下滑关闭」这一种退出方式。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "书源登录",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        state.currentSource?.name
+                            ?: login?.sourceName
+                            ?: "当前书源",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (state.sourceLoginLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                IconButton(onClick = viewModel::closeSourceLogin) {
+                    Icon(Icons.Default.Close, contentDescription = "关闭书源登录")
+                }
+            }
             Text(
                 if (login?.loggedIn == true) "已登录" else "未登录",
                 style = MaterialTheme.typography.labelMedium,
@@ -467,109 +504,119 @@ internal fun ReaderSourceLoginSheet(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
+            Spacer(Modifier.height(8.dp))
 
-            if (state.sourceLoginLoading) {
-                Spacer(Modifier.height(16.dp))
-                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-            }
-
-            if (login != null) {
-                val fields = login.fields.orEmpty()
-                if (fields.isEmpty() && login.hasLoginJs) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "该源通过登录页完成登录，点击下方按钮打开书源页面。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                fields.forEach { field ->
-                    LoginField(
-                        field = field,
-                        value = state.sourceLoginFields[field.name]
-                            ?: login.values[field.name]
-                            ?: field.default,
-                        busy = state.sourceLoginBusy,
-                        onChange = { value -> viewModel.onSourceLoginFieldChange(field.name, value) },
-                        onAction = { viewModel.submitSourceLogin(field.action) },
-                    )
-                }
-                if (login.variableComment.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        login.variableComment,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "源变量（bookSourceUrl 变量的 JSON）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                OutlinedTextField(
-                    value = variableText,
-                    onValueChange = { variableText = it },
-                    minLines = 3,
-                    maxLines = 6,
-                    placeholder = { Text("{\"线路\":\"https://v1.example.com\"}", style = MaterialTheme.typography.bodySmall) },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                MeBoxOutlinedButton(
-                    onClick = { viewModel.saveSourceVariable(variableText) },
-                    enabled = !state.sourceLoginBusy,
-                ) {
-                    Text("保存变量")
-                }
-            }
-
-            state.sourceLoginError?.let { error ->
-                Spacer(Modifier.height(8.dp))
-                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-            state.sourceLoginNotice?.let { notice ->
-                Spacer(Modifier.height(8.dp))
-                Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-            }
-
-            Spacer(Modifier.height(12.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MeBoxButton(
-                    onClick = { viewModel.submitSourceLogin(null) },
-                    enabled = !state.sourceLoginBusy && login != null,
-                ) {
-                    if (state.sourceLoginBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nestedScroll(SourceLoginSheetScrollGuard)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+            ) {
+                if (login != null) {
+                    val fields = login.fields.orEmpty()
+                    if (fields.isEmpty() && login.hasLoginJs) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "该源通过登录页完成登录，点击下方按钮打开书源页面。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        Text("确认登录")
                     }
-                }
-                if (login?.loggedIn == true) {
+                    fields.forEach { field ->
+                        LoginField(
+                            field = field,
+                            value = state.sourceLoginFields[field.name]
+                                ?: login.values[field.name]
+                                ?: field.default,
+                            busy = state.sourceLoginBusy,
+                            onChange = { value -> viewModel.onSourceLoginFieldChange(field.name, value) },
+                            onAction = { viewModel.submitSourceLogin(field.action) },
+                        )
+                    }
+                    if (login.variableComment.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            login.variableComment,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "源变量（bookSourceUrl 变量的 JSON）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = variableText,
+                        onValueChange = { variableText = it },
+                        minLines = 3,
+                        maxLines = 6,
+                        placeholder = { Text("{\"线路\":\"https://v1.example.com\"}", style = MaterialTheme.typography.bodySmall) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
                     MeBoxOutlinedButton(
-                        onClick = viewModel::logoutSource,
+                        onClick = { viewModel.saveSourceVariable(variableText) },
                         enabled = !state.sourceLoginBusy,
                     ) {
-                        Text("退出登录")
+                        Text("保存变量")
                     }
                 }
-                MeBoxOutlinedButton(
-                    onClick = viewModel::saveSourceLoginInfo,
-                    enabled = !state.sourceLoginBusy && login != null,
-                ) {
-                    Text("仅保存信息")
+
+                state.sourceLoginError?.let { error ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                state.sourceLoginNotice?.let { notice ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(notice, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MeBoxButton(
+                        onClick = { viewModel.submitSourceLogin(null) },
+                        enabled = !state.sourceLoginBusy && login != null,
+                    ) {
+                        if (state.sourceLoginBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Text("确认登录")
+                        }
+                    }
+                    if (login?.loggedIn == true) {
+                        MeBoxOutlinedButton(
+                            onClick = viewModel::logoutSource,
+                            enabled = !state.sourceLoginBusy,
+                        ) {
+                            Text("退出登录")
+                        }
+                    }
+                    MeBoxOutlinedButton(
+                        onClick = viewModel::saveSourceLoginInfo,
+                        enabled = !state.sourceLoginBusy && login != null,
+                    ) {
+                        Text("仅保存信息")
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(
+                Modifier
+                    .height(10.dp)
+                    .navigationBarsPadding(),
+            )
         }
     }
 }
