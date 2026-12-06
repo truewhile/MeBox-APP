@@ -113,11 +113,17 @@ class MeBoxApiClient(
     ): ApiResult<SubtitleTracksDto> =
         call { api.subtitles(bearer(accessToken), mediaId, includeEmbedded) }
 
+    /**
+     * 拉取弹幕。服务端在同一次响应里带回当前用户的渲染偏好，因此这里固定
+     * 带上 `no-cache`：命中磁盘缓存会把旧的 `enabled=false` 重新写回播放器，
+     * 表现为「关掉弹幕后 App 再打开无效」。
+     */
     suspend fun danmaku(
         accessToken: String,
         mediaId: String,
         keyword: String? = null,
         episodeId: Long? = null,
+        fresh: Boolean = true,
     ): ApiResult<DanmakuFetchDto> =
         call {
             api.danmaku(
@@ -125,11 +131,15 @@ class MeBoxApiClient(
                 mediaId,
                 keyword?.trim()?.takeIf { it.isNotEmpty() },
                 episodeId?.takeIf { it > 0L },
+                if (fresh) NO_CACHE else null,
             )
         }
 
-    suspend fun danmakuConfig(accessToken: String): ApiResult<DanmakuConfigDto> =
-        call { api.danmakuConfig(bearer(accessToken)) }
+    suspend fun danmakuConfig(
+        accessToken: String,
+        fresh: Boolean = true,
+    ): ApiResult<DanmakuConfigDto> =
+        call { api.danmakuConfig(bearer(accessToken), if (fresh) NO_CACHE else null) }
 
     suspend fun updateDanmakuSettings(
         accessToken: String,
@@ -604,5 +614,14 @@ class MeBoxApiClient(
 
         /** 正文接口 `media` 参数取值：本次强制走服务端代理。 */
         const val MEDIA_PROXY = "proxy"
+
+        /**
+         * 请求头取值：要求回源、不使用磁盘缓存里的旧响应。
+         *
+         * 用于响应体里掺了「用户实时状态」的接口（弹幕开关、渲染参数）。
+         * [HttpCachePolicyInterceptor] 只在响应没有 `Cache-Control` 时才补
+         * TTL，这里显式带上后响应就不会被写入缓存。
+         */
+        const val NO_CACHE = "no-cache"
     }
 }

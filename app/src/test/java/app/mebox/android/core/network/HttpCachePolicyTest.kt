@@ -34,7 +34,6 @@ class HttpCachePolicyTest {
         assertEquals(300, ttl("/api/media/media-1/episodes"))
         assertEquals(300, ttl("/api/libraries/lib-1/facets"))
         assertEquals(300, ttl("/api/libraries/lib-1/series/episodes?key=abc"))
-        assertEquals(1800, ttl("/api/danmaku/media-1"))
         assertEquals(60, ttl("/api/reader/books"))
     }
 
@@ -49,6 +48,18 @@ class HttpCachePolicyTest {
         assertNull(ttl("/api/watch-history?limit=200&include_media=true"))
         assertNull(ttl("/api/history", post = true))
         assertNull(ttl("/api/media"))
+    }
+
+    /**
+     * 弹幕接口的响应里掺了当前用户的开关与渲染参数，缓存会导致「关掉弹幕后
+     * App 再打开无效」：开关写入成功后重拉弹幕，命中旧缓存又拿回关闭状态。
+     */
+    @Test
+    fun `danmaku endpoints are never cached`() {
+        assertNull(ttl("/api/danmaku/media-1"))
+        assertNull(ttl("/api/danmaku/media-1?episodeId=42"))
+        assertNull(ttl("/api/danmaku/media-1?kw=test"))
+        assertNull(ttl("/api/danmaku/config"))
     }
 
     @Test

@@ -99,17 +99,28 @@ interface MobileApi {
 
     // ── 弹幕（复用服务端既有 /api/danmaku 端点，服务端负责识别与匹配） ──
 
+    /**
+     * 弹幕识别与正文拉取。
+     *
+     * 响应体里同时带有当前用户的渲染参数（`enabled` / `opacity` / …），而开
+     * 关是会实时变化的。带上 `Cache-Control: no-cache` 强制回源，避免用到
+     * 上一版写入磁盘缓存的「弹幕已关闭」结果 —— 那会让用户关掉再打开时
+     * 立刻被翻回关闭。服务端自己有 6 小时的结果缓存，回源并不贵。
+     */
     @GET("api/danmaku/{id}")
     suspend fun danmaku(
         @Header("Authorization") authorization: String,
         @Path("id") mediaId: String,
         @Query("kw") keyword: String?,
         @Query("episodeId") episodeId: Long?,
+        @Header("Cache-Control") cacheControl: String? = null,
     ): Response<DanmakuFetchDto>
 
+    /** 当前用户的播放器/弹幕偏好；纯用户状态，同样不走客户端缓存。 */
     @GET("api/danmaku/config")
     suspend fun danmakuConfig(
         @Header("Authorization") authorization: String,
+        @Header("Cache-Control") cacheControl: String? = null,
     ): Response<DanmakuConfigDto>
 
     @PUT("api/danmaku/settings")

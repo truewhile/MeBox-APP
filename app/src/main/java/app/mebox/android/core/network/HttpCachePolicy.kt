@@ -63,9 +63,6 @@ internal object HttpCachePolicy {
     private const val STATIC_TTL = 3600
     private const val FACETS_TTL = 300
 
-    /** 弹幕：服务端本身缓存 6 小时，识别结果不会频繁变化。 */
-    private const val DANMAKU_TTL = 1800
-
     /** 阅读：书架、分组、阅读设置。 */
     private const val READER_TTL = 60
     private const val READER_CHAPTERS_TTL = 600
@@ -96,8 +93,11 @@ internal object HttpCachePolicy {
             resource == "libraries" && segments.size == 4 && last == "series" -> LIBRARY_TTL
             resource == "libraries" && segments.size == 5 && last == "episodes" -> EPISODES_TTL
 
-            resource == "danmaku" && segments.size == 3 ->
-                if (last == "config") LIBRARY_TTL else DANMAKU_TTL
+            // 弹幕接口一律不缓存：`/danmaku/{id}` 除了正文还带回当前用户的
+            // enabled/透明度/字号，`/danmaku/config` 整个就是用户偏好。缓存
+            // 它们会把「弹幕已关闭」这种旧状态重新写回播放器，表现为用户关掉
+            // 弹幕后 App 再打开无效。服务端自己有 6 小时的结果缓存，回源不贵。
+            resource == "danmaku" -> null
 
             resource == "watch-history" && segments.size == 3 && last == "continue" -> CONTINUE_TTL
 

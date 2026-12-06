@@ -293,7 +293,10 @@ class MediaViewModel(
     private var homeSectionLibraries: List<LibraryDto> = emptyList()
     private var homeSectionLoadedCount = 0
     private var danmakuRequestId = 0L
-    private var danmakuSaveJob: Job? = null
+    /** 弹幕开关的写回任务（与渲染参数分开，互不取消）。 */
+    private var danmakuToggleJob: Job? = null
+    /** 弹幕渲染参数（透明度/字号/区域）的写回任务。 */
+    private var danmakuRenderJob: Job? = null
     private var lastPlayedMedia: MediaDto? = null
     private var lastNextMedia: MediaDto? = null
     /**
@@ -1317,7 +1320,8 @@ class MediaViewModel(
         }
         // 弹幕识别最慢（服务端要串行访问上游，冷启动 6-12 秒），与播放地址
         // 并行发起：以前是起播之后才请求，等于把这段延迟整个串在播放后面。
-        loadDanmaku(media.id)
+        // 进入播放页属于自动加载：此时服务端返回的开关就是该用户的权威状态。
+        loadDanmaku(media.id, syncEnabled = true)
         viewModelScope.launch {
             val accessToken = credentialStore.read(scope)?.accessToken
             val info = repo.playbackInfo(media.id)
@@ -1485,12 +1489,18 @@ class MediaViewModel(
      * 文件名识别，只按这个词 + 当前集数查弹幕库。
      *
      * [resetKeyword] 为 true 表示这次是自动匹配，要清掉面板里残留的手动词。
+     *
+     * [syncEnabled] 为 true 时把服务端返回的 `enabled` 采纳为本地开关。只有
+     * 「进入播放页的自动加载」和「手动重新加载」才该这么做：用户刚点过开关
+     * 之后，本地状态才是最新的，不能被这次响应覆盖回去（否则一旦回源拿到
+     * 旧值，开关会立刻弹回关闭）。
      */
     private fun loadDanmaku(
         mediaId: String,
         episodeId: Long? = null,
         keyword: String? = null,
         resetKeyword: Boolean = false,
+        syncEnabled: Boolean = false,
     ) {
         val requestId = ++danmakuRequestId
         val manualKeyword = keyword?.trim()?.takeIf { it.isNotEmpty() }
@@ -1566,7 +1576,13 @@ class MediaViewModel(
                             current.copy(
                                 danmaku = current.danmaku.copy(
                                     loading = false,
-                                    enabled = payload.enabled,
+                                    // 只有自动加载/手动重载才采纳服务端的开关；
+                                    // 用户刚操作的开关以本地为准，别被响应翻回去。
+                                    enabled = if (syncEnabled) {
+                                        payload.enabled
+                                    } else {
+                                        current.danmaku.enabled
+                                    },
                                     opacity = payload.opacity.toFloatOrNull()
                                         ?.coerceIn(0.1f, 1f)
                                         ?: current.danmaku.opacity,
@@ -1618,8 +1634,9 @@ class MediaViewModel(
     /** 重新识别并加载当前视频的弹幕（面板里的“重新加载”）。 */
     fun reloadDanmaku() {
         val mediaId = (_state.value.screen as? MediaScreen.Player)?.mediaId ?: return
-        // 手动搜索过就按同一个关键词重试，否则走自动匹配。
-        loadDanmaku(mediaId, keyword = _state.value.danmaku.manualKeyword)
+        // 手动搜索过就按同一个关键词重试，否则走自动匹配。用户显式要求重载
+        // 时以服务端状态为准，把开关同步回本地。
+        loadDanmaku(mediaId, keyword = _state.value.danmaku.manualKeyword, syncEnabled = true)
     }
 
     /** 用用户输入的关键词重新搜索弹幕；空白输入等同于恢复自动匹配。 */
@@ -1649,11 +1666,15 @@ class MediaViewModel(
     /** 显示/隐藏弹幕；打开时若还没有数据会先保存开关再重新拉取。 */
     fun setDanmakuEnabled(enabled: Boolean) {
         _state.update { it.copy(danmaku = it.danmaku.copy(enabled = enabled)) }
-        danmakuSaveJob?.cancel()
-        danmakuSaveJob = viewModelScope.launch {
-            delay(350)
-            val snapshot = _state.value.danmaku
-            val saved = repo.updateDanmakuSettings(snapshot.toSettingsPatch())
+        // 开关与渲染参数各用各的任务。以前两者共用一个 Job 相互 cancel()，
+        // 用户在开关后立刻拖透明度时，「启用」这次写回会被直接取消，服务端
+        // 收不到请求 —— 与「关掉后 App 打不开」是同一类丢状态问题。
+        danmakuToggleJob?.cancel()
+        danmakuToggleJob = viewModelScope.launch {
+            delay(DANMAKU_TOGGLE_PERSIST_DELAY_MS)
+            // 只提交开关：把 opacity/fontSize/area 一起带上会在本地状态被
+            // 旧缓存污染时反写覆盖服务端已保存的渲染参数。
+            val saved = repo.updateDanmakuSettings(DanmakuSettingsPatchDto(enabled = enabled))
             if (saved !is ApiResult.Success) {
                 _state.update {
                     it.copy(
@@ -1671,6 +1692,7 @@ class MediaViewModel(
                 current.danmaku.candidates.isEmpty() &&
                 !current.danmaku.loading
             ) {
+                // 不采纳响应里的 enabled：这次是用户刚把它打开的。
                 loadDanmaku(mediaId, keyword = current.danmaku.manualKeyword)
             }
         }
@@ -1687,16 +1709,19 @@ class MediaViewModel(
                 ),
             )
         }
-        danmakuSaveJob?.cancel()
-        danmakuSaveJob = viewModelScope.launch {
-            delay(700)
-            repo.updateDanmakuSettings(_state.value.danmaku.toSettingsPatch())
+        danmakuRenderJob?.cancel()
+        danmakuRenderJob = viewModelScope.launch {
+            delay(DANMAKU_RENDER_PERSIST_DELAY_MS)
+            // 渲染参数不涉及开关：只提交这三项，避免顺手把 enabled 写回服务端。
+            val current = _state.value.danmaku
+            repo.updateDanmakuSettings(
+                current.toRenderSettingsPatch(),
+            )
         }
     }
 
-    private fun DanmakuUiState.toSettingsPatch(): DanmakuSettingsPatchDto =
+    private fun DanmakuUiState.toRenderSettingsPatch(): DanmakuSettingsPatchDto =
         DanmakuSettingsPatchDto(
-            enabled = enabled,
             opacity = opacity,
             fontSize = (STANDARD_DANMAKU_FONT * fontScale).roundToInt().coerceIn(10, 96),
             area = area,
@@ -2045,6 +2070,12 @@ class MediaViewModel(
 
         /** 服务端默认弹幕字号；本地缩放比例以它为基准。 */
         const val STANDARD_DANMAKU_FONT = 24f
+
+        /** 弹幕开关写回服务端的节流窗口（防抖）。 */
+        const val DANMAKU_TOGGLE_PERSIST_DELAY_MS = 350L
+
+        /** 弹幕渲染参数（透明度/字号/区域）写回服务端的滑动窗口。 */
+        const val DANMAKU_RENDER_PERSIST_DELAY_MS = 700L
 
         /**
          * Coil 内存缓存上限。
