@@ -45,6 +45,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -67,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -86,10 +89,12 @@ import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import app.mebox.android.core.reader.ReaderPaging
 import app.mebox.android.core.reader.ReaderStyle
+import app.mebox.android.core.reader.ReaderTocPaging
 import app.mebox.android.core.reader.ReaderUrls
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -556,10 +561,26 @@ internal fun ReaderTocSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val totalChapters = state.chapters.size
+    val groupCount = ReaderTocPaging.groupCount(totalChapters)
+    var groupIndex by remember {
+        mutableIntStateOf(ReaderTocPaging.groupIndexOf(state.chapterIndex, totalChapters))
+    }
+    var groupMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.tocOpen) {
-        if (state.chapters.isNotEmpty()) {
-            listState.scrollToItem(state.chapterIndex.coerceIn(0, state.chapters.lastIndex))
+        if (totalChapters > 0) {
+            val target = state.chapterIndex.coerceIn(0, totalChapters - 1)
+            groupIndex = ReaderTocPaging.groupIndexOf(target, totalChapters)
+            listState.scrollToItem(target)
         }
+    }
+    // 滚动目录时把顶部区间下拉同步到首条可见章节所在组（对应网页端 rangeChanged）。
+    LaunchedEffect(listState, totalChapters) {
+        if (totalChapters <= 0) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { groupIndex = ReaderTocPaging.groupIndexOf(it, totalChapters) }
     }
     ModalBottomSheet(
         onDismissRequest = viewModel::closeToc,
@@ -576,9 +597,55 @@ internal fun ReaderTocSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("目录", style = MaterialTheme.typography.titleMedium, color = palette.text)
+            if (groupCount > 1) {
+                Spacer(Modifier.width(12.dp))
+                Box {
+                    TextButton(
+                        onClick = { groupMenuOpen = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            ReaderTocPaging.groupLabel(groupIndex, totalChapters),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text(" ▾", color = palette.secondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    DropdownMenu(
+                        expanded = groupMenuOpen,
+                        onDismissRequest = { groupMenuOpen = false },
+                        containerColor = palette.background,
+                    ) {
+                        for (g in 0 until groupCount) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        ReaderTocPaging.groupLabel(g, totalChapters),
+                                        color = if (g == groupIndex) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            palette.text
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                onClick = {
+                                    groupMenuOpen = false
+                                    groupIndex = g
+                                    scope.launch {
+                                        listState.scrollToItem(
+                                            (g * ReaderTocPaging.GROUP_SIZE).coerceIn(0, totalChapters - 1),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.weight(1f))
             Text(
-                "${state.chapters.size} 章",
+                "$totalChapters 章",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.secondary,
             )
