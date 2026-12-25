@@ -334,28 +334,32 @@ private fun TabsScaffold(
         )
     }
     val showReadingBar = readingBarEnabled && state.tab == MainTab.HOME
+    var profileSubpage by remember { mutableStateOf(false) }
+    val showBottomBar = !(state.tab == MainTab.PROFILE && profileSubpage)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            MeBoxFloatingNavigation(
-                icons = tabs.map { it.second },
-                labels = tabs.map { it.third },
-                selectedIndex = tabs.indexOfFirst { it.first == state.tab }.coerceAtLeast(0),
-                onSelect = { index ->
-                    val tab = tabs.getOrNull(index)?.first ?: return@MeBoxFloatingNavigation
-                    mediaViewModel.selectTab(tab)
-                    if (tab == MainTab.READER) {
-                        readerViewModel.ensureShelfLoaded()
-                    }
-                },
-                onSearch = {
-                    if (state.tab == MainTab.READER) {
-                        readerViewModel.openSearch()
-                    } else {
-                        mediaViewModel.selectTab(MainTab.MEDIA)
-                    }
-                },
-            )
+            if (showBottomBar) {
+                MeBoxFloatingNavigation(
+                    icons = tabs.map { it.second },
+                    labels = tabs.map { it.third },
+                    selectedIndex = tabs.indexOfFirst { it.first == state.tab }.coerceAtLeast(0),
+                    onSelect = { index ->
+                        val tab = tabs.getOrNull(index)?.first ?: return@MeBoxFloatingNavigation
+                        mediaViewModel.selectTab(tab)
+                        if (tab == MainTab.READER) {
+                            readerViewModel.ensureShelfLoaded()
+                        }
+                    },
+                    onSearch = {
+                        if (state.tab == MainTab.READER) {
+                            readerViewModel.openSearch()
+                        } else {
+                            mediaViewModel.selectTab(MainTab.MEDIA)
+                        }
+                    },
+                )
+            }
         },
     ) { padding ->
         Box(
@@ -403,6 +407,7 @@ private fun TabsScaffold(
                     viewModel = mainViewModel,
                     onOpenFavorites = mediaViewModel::openFavorites,
                     onOpenHistory = mediaViewModel::openHistory,
+                    onSubpageChange = { profileSubpage = it },
                 )
             }
             if (showReadingBar) {

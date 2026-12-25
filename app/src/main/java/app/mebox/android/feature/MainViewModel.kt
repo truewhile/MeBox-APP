@@ -27,9 +27,11 @@ import app.mebox.android.core.player.vr.VrProjection
 import app.mebox.android.core.player.vr.VrSettings
 import app.mebox.android.core.player.vr.VrStereo
 import app.mebox.android.di.AppContainer
-import app.mebox.android.feature.cache.ReaderStorageUiState
+import app.mebox.android.core.reader.ReaderBookStorage
 import app.mebox.android.core.reader.ReaderCacheKind
+import app.mebox.android.core.reader.enrichReaderBookStorage
 import app.mebox.android.core.reader.mergeReaderBookStorage
+import app.mebox.android.feature.cache.ReaderStorageUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -209,12 +211,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         _readerStorage.value = app.mebox.android.feature.cache.ReaderStorageUiState(loading = true)
         storageJob = viewModelScope.launch {
             try {
-                val books = withContext(Dispatchers.IO) {
-                    app.mebox.android.core.reader.mergeReaderBookStorage(
-                        container.readerCache.listBookStorage(account),
-                        container.readerAudioLocalSource.listBookStorage(account),
-                    )
-                }
+                val books = withContext(Dispatchers.IO) { loadReaderStorage(account) }
                 if (token == storageRequest && (_state.value as? AppUiState.Account)?.scope == account) {
                     _readerStorage.value = app.mebox.android.feature.cache.ReaderStorageUiState(books = books)
                 }
@@ -225,6 +222,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    /** 仅在 IO 线程调用：合并主缓存、本地软解音频，并用本机书架快照补充封面等展示信息。 */
+    private fun loadReaderStorage(account: AccountScope): List<ReaderBookStorage> {
+        val main = container.readerCache.listBookStorage(account)
+        val local = container.readerAudioLocalSource.listBookStorage(account)
+        val catalog = container.readerCache.readShelf(account).orEmpty()
+        return enrichReaderBookStorage(mergeReaderBookStorage(main, local), catalog)
     }
 
     fun clearReaderBookStorage(bookId: String, kind: ReaderCacheKind) {
@@ -244,9 +249,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     val localCleared = if (kind != app.mebox.android.core.reader.ReaderCacheKind.DOWNLOAD) {
                         container.readerAudioLocalSource.clearBook(account, bookId)
                     } else true
-                    (mainCleared && localCleared) to app.mebox.android.core.reader.mergeReaderBookStorage(
-                        container.readerCache.listBookStorage(account), container.readerAudioLocalSource.listBookStorage(account),
-                    )
+                    (mainCleared && localCleared) to loadReaderStorage(account)
                 }
                 if (token == storageRequest && (_state.value as? AppUiState.Account)?.scope == account) {
                     _readerStorage.value = app.mebox.android.feature.cache.ReaderStorageUiState(

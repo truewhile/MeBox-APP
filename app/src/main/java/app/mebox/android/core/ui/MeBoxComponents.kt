@@ -195,6 +195,9 @@ fun MeBoxFloatingNavigation(
 
 /**
  * 灰色轨道 + 白色选中块的标签栏，用于书架分组、筛选等。避免 Material FilterChip 的厚描边。
+ *
+ * [fillWidth] 为 true 时把选项等分到整行（设置项用）；默认按内容宽度排列，
+ * 超出后可横向滚动（筛选项较多时用）。
  */
 @Composable
 fun MeBoxSegmentedBar(
@@ -202,8 +205,10 @@ fun MeBoxSegmentedBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
 ) {
     if (labels.isEmpty()) return
+    val scrollState = rememberScrollState()
     Box(
         modifier = modifier
             .height(38.dp)
@@ -214,7 +219,7 @@ fun MeBoxSegmentedBar(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .horizontalScroll(rememberScrollState())
+                .then(if (fillWidth) Modifier else Modifier.horizontalScroll(scrollState))
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -224,6 +229,7 @@ fun MeBoxSegmentedBar(
                 val shape = RoundedCornerShape(MeBoxDimens.ActionRadius)
                 Box(
                     modifier = Modifier
+                        .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                         .height(28.dp)
                         .clip(shape)
                         .then(

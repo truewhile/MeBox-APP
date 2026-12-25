@@ -12,6 +12,11 @@ data class ReaderBookStorage(
     val downloadBytes: Long,
     val automaticChapters: Int,
     val downloadChapters: Int,
+    /** 书架元数据；缓存扫描本身不依赖网络，旧条目或已下架书籍允许为空。 */
+    val author: String = "",
+    val coverUrl: String = "",
+    /** 与 [app.mebox.android.core.network.ReaderBookDto.type] 一致：0 文本 / 1 音频 / 2 漫画 / 3 视频；未知为 -1。 */
+    val bookType: Int = -1,
 ) {
     val totalBytes: Long get() = automaticBytes + downloadBytes
 }

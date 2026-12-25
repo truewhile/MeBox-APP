@@ -108,12 +108,13 @@ class ReaderAudioLocalSource(
             if (bytes == 0L) return@mapNotNull null
             ReaderBookStorage(metadata.id, metadata.name, bytes, 0L,
                 completed.map { file -> generateSequence(file.parentFile) { it.parentFile }
-                    .firstOrNull { CHAPTER_NAME.matches(it.name) }?.name ?: file.parentFile.name }.distinct().size, 0)
+                    .firstOrNull { CHAPTER_NAME.matches(it.name) }?.name ?: file.parentFile.name }.distinct().size, 0,
+                bookType = 1)
         }.toMutableList()
         val legacy = legacyFiles()
         if (legacy.isNotEmpty()) {
             books += ReaderBookStorage(LEGACY_BOOK_ID, "旧版本地音频缓存（未归属账号）",
-                legacy.sumOf { it.length() }, 0L, legacy.size, 0)
+                legacy.sumOf { it.length() }, 0L, legacy.size, 0, bookType = 1)
         }
         books.sortedBy { it.bookId }
     }
