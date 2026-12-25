@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
@@ -35,6 +38,8 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -75,7 +81,6 @@ import app.mebox.android.core.ui.MeBoxDimens
 import app.mebox.android.core.ui.MeBoxDivider
 import app.mebox.android.core.ui.MeBoxEmptyState
 import app.mebox.android.core.ui.MeBoxOutlinedButton
-import app.mebox.android.core.ui.MeBoxSegmentedBar
 import app.mebox.android.core.ui.MeBoxTextField
 import app.mebox.android.core.ui.MeBoxTopBar
 import app.mebox.android.feature.cache.ReaderStorageDialog
@@ -413,7 +418,7 @@ private fun LoginScreen(state: AppUiState.Login, viewModel: MainViewModel) {
     }
 }
 
-private enum class ProfilePage { MAIN, PLAYBACK, ACCOUNT, DIAGNOSTICS }
+private enum class ProfilePage { MAIN, ACCOUNT, DIAGNOSTICS }
 
 @Composable
 internal fun ProfileContent(
@@ -452,22 +457,21 @@ internal fun ProfileContent(
             subtitlePreference = subtitlePreference,
             homeReadingBar = homeReadingBar,
             onOpenAccount = { page = ProfilePage.ACCOUNT },
-            onOpenPlayback = { page = ProfilePage.PLAYBACK },
             onOpenDiagnostics = { page = ProfilePage.DIAGNOSTICS },
             onOpenFavorites = onOpenFavorites,
             onOpenHistory = onOpenHistory,
             onOpenReaderStorage = { showReaderStorage = true },
             onHomeReadingBarChange = viewModel::setHomeReadingBar,
-        )
-        ProfilePage.PLAYBACK -> ProfilePlaybackPage(
-            currentEngine = currentEngine,
-            decoderMode = decoderMode,
-            subtitlePreference = subtitlePreference,
             onSelectEngine = viewModel::selectPlayerEngine,
             onSelectDecoder = viewModel::selectDecoderMode,
-            onSubtitlesAutoLoadChange = viewModel::setSubtitlesAutoLoad,
-            onSubtitlePrioritySelect = viewModel::setSubtitlePriority,
-            onBack = { page = ProfilePage.MAIN },
+            onSelectSubtitle = { priority ->
+                if (priority == null) {
+                    viewModel.setSubtitlesAutoLoad(false)
+                } else {
+                    if (!subtitlePreference.autoLoad) viewModel.setSubtitlesAutoLoad(true)
+                    viewModel.setSubtitlePriority(priority)
+                }
+            },
         )
         ProfilePage.ACCOUNT -> ProfileAccountPage(
             state = state,
@@ -506,13 +510,18 @@ private fun ProfileMainPage(
     subtitlePreference: SubtitlePreference,
     homeReadingBar: Boolean,
     onOpenAccount: () -> Unit,
-    onOpenPlayback: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenFavorites: (() -> Unit)?,
     onOpenHistory: (() -> Unit)?,
     onOpenReaderStorage: () -> Unit,
     onHomeReadingBarChange: (Boolean) -> Unit,
+    onSelectEngine: (PlayerEngineKind) -> Unit,
+    onSelectDecoder: (DecoderMode) -> Unit,
+    onSelectSubtitle: (SubtitlePriority?) -> Unit,
 ) {
+    val subtitleOptions = remember {
+        listOf<SubtitlePriority?>(null) + SubtitlePriority.entries
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -556,25 +565,34 @@ private fun ProfileMainPage(
 
         ProfileSectionLabel("播放")
         MeBoxCard {
-            ProfileMenuRow(
+            ProfileDropdownRow(
                 icon = Icons.Default.PlayArrow,
                 title = "播放内核",
-                value = currentEngine.shortLabel,
-                onClick = onOpenPlayback,
+                selected = currentEngine,
+                options = PlayerEngineKind.entries,
+                selectedLabel = { it.shortLabel },
+                optionLabel = { it.label },
+                onSelect = onSelectEngine,
             )
             MeBoxDivider(modifier = Modifier.padding(start = 58.dp))
-            ProfileMenuRow(
+            ProfileDropdownRow(
                 icon = Icons.Default.Memory,
                 title = "解码方式",
-                value = decoderMode.label,
-                onClick = onOpenPlayback,
+                selected = decoderMode,
+                options = DecoderMode.entries,
+                selectedLabel = { it.label },
+                optionLabel = { it.label },
+                onSelect = onSelectDecoder,
             )
             MeBoxDivider(modifier = Modifier.padding(start = 58.dp))
-            ProfileMenuRow(
+            ProfileDropdownRow(
                 icon = Icons.Default.Subtitles,
                 title = "字幕",
-                value = subtitleSummary(subtitlePreference),
-                onClick = onOpenPlayback,
+                selected = subtitlePreference.priority.takeIf { subtitlePreference.autoLoad },
+                options = subtitleOptions,
+                selectedLabel = { priority -> priority?.label ?: "关闭" },
+                optionLabel = { priority -> priority?.label ?: "关闭" },
+                onSelect = onSelectSubtitle,
             )
         }
 
@@ -727,119 +745,93 @@ private fun ProfileShortcut(
     }
 }
 
+/** 整行可点的设置下拉框：右侧显示当前值，点击后在当前值附近展开选项。 */
 @Composable
-private fun ProfilePlaybackPage(
-    currentEngine: PlayerEngineKind,
-    decoderMode: DecoderMode,
-    subtitlePreference: SubtitlePreference,
-    onSelectEngine: (PlayerEngineKind) -> Unit,
-    onSelectDecoder: (DecoderMode) -> Unit,
-    onSubtitlesAutoLoadChange: (Boolean) -> Unit,
-    onSubtitlePrioritySelect: (SubtitlePriority) -> Unit,
-    onBack: () -> Unit,
+private fun <T> ProfileDropdownRow(
+    icon: ImageVector,
+    title: String,
+    selected: T,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    selectedLabel: (T) -> String,
+    onSelect: (T) -> Unit,
 ) {
-    Column(
+    var expanded by remember { mutableStateOf(false) }
+    Row(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .fillMaxWidth()
+            .clickable(role = Role.DropdownList) { expanded = true }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        MeBoxTopBar(title = "播放与字幕", onBack = onBack)
-        Column(Modifier.padding(horizontal = MeBoxDimens.ScreenPadding)) {
-            ProfileSectionLabel("播放内核")
-            MeBoxCard {
-                Column(Modifier.padding(12.dp)) {
-                    MeBoxSegmentedBar(
-                        labels = PlayerEngineKind.entries.map { it.shortLabel },
-                        selectedIndex = PlayerEngineKind.entries.indexOf(currentEngine),
-                        onSelect = { onSelectEngine(PlayerEngineKind.entries[it]) },
-                        modifier = Modifier.fillMaxWidth(),
-                        fillWidth = true,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ProfileSettingHint(currentEngine.description)
-                }
+        ProfileIconBadge(icon)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 156.dp)
+                    .clip(RoundedCornerShape(MeBoxDimens.ActionRadius))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(start = 11.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    selectedLabel(selected),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
-
-            ProfileSectionLabel("解码方式")
-            MeBoxCard {
-                Column(Modifier.padding(12.dp)) {
-                    MeBoxSegmentedBar(
-                        labels = DecoderMode.entries.map { it.label },
-                        selectedIndex = DecoderMode.entries.indexOf(decoderMode),
-                        onSelect = { onSelectDecoder(DecoderMode.entries[it]) },
-                        modifier = Modifier.fillMaxWidth(),
-                        fillWidth = true,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ProfileSettingHint(decoderMode.description)
-                }
-            }
-
-            ProfileSectionLabel("字幕")
-            MeBoxCard {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("自动加载字幕", style = MaterialTheme.typography.bodyLarge)
-                            Spacer(Modifier.height(2.dp))
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = RoundedCornerShape(MeBoxDimens.PanelRadius),
+                containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
                             Text(
-                                if (subtitlePreference.autoLoad) {
-                                    "开播时按优先语言自动选中字幕"
-                                } else {
-                                    "起播不选字幕，需要时在播放页手动打开"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                optionLabel(option),
+                                style = MaterialTheme.typography.bodyMedium,
                             )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(
-                            checked = subtitlePreference.autoLoad,
-                            onCheckedChange = onSubtitlesAutoLoadChange,
-                        )
-                    }
-                    if (subtitlePreference.autoLoad) {
-                        MeBoxDivider()
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Text(
-                                "优先语言",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            MeBoxSegmentedBar(
-                                labels = SubtitlePriority.entries.map { it.label },
-                                selectedIndex = SubtitlePriority.entries.indexOf(
-                                    subtitlePreference.priority,
-                                ),
-                                onSelect = { onSubtitlePrioritySelect(SubtitlePriority.entries[it]) },
-                                modifier = Modifier.fillMaxWidth(),
-                                fillWidth = true,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            ProfileSettingHint(subtitlePreference.priority.description)
-                        }
-                    }
+                        },
+                        trailingIcon = if (option == selected) {
+                            {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "当前选中",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        },
+                    )
                 }
             }
-            Spacer(Modifier.height(MeBoxDimens.ContentBottomPadding))
         }
     }
-}
-
-@Composable
-private fun ProfileSettingHint(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 2.dp),
-    )
 }
 
 @Composable
@@ -1024,9 +1016,6 @@ private fun accountSubtitle(state: AppUiState.Account): String = buildList {
     add(state.user.role.ifBlank { "用户" })
     if (state.user.tier.isNotBlank()) add(state.user.tier)
 }.joinToString(" · ")
-
-private fun subtitleSummary(preference: SubtitlePreference): String =
-    if (preference.autoLoad) preference.priority.label else "关闭"
 
 @Composable
 private fun ProfileBadge(text: String) {
