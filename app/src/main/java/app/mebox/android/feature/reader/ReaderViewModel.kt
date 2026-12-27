@@ -131,6 +131,8 @@ data class ReaderUiState(
     val chapterError: String? = null,
     val chapterNotice: String? = null,
     val restorePage: Int = 0,
+    /** 内容就绪后落到章末（章首继续下拉/点上一章进入上一章时用）。 */
+    val restoreToEnd: Boolean = false,
     val tocOpen: Boolean = false,
     val settingsOpen: Boolean = false,
     val infoOpen: Boolean = false,
@@ -1278,6 +1280,7 @@ class ReaderViewModel(
                 chapters = loaded.chapters,
                 chapterIndex = index,
                 restorePage = page,
+                restoreToEnd = false,
                 chapterError = null,
                 chapterNotice = loaded.error,
             )
@@ -1357,6 +1360,7 @@ class ReaderViewModel(
         restorePage: Int,
         notice: String? = null,
         forceReload: Boolean = false,
+        restoreAtEnd: Boolean = false,
     ) {
         val book = _state.value.book ?: return
         contentJob?.cancel()
@@ -1370,6 +1374,7 @@ class ReaderViewModel(
                 content = null,
                 paragraphs = emptyList(),
                 restorePage = restorePage,
+                restoreToEnd = restoreAtEnd,
                 tocOpen = false,
             )
         }
@@ -1559,7 +1564,12 @@ class ReaderViewModel(
             } else if (current.content?.type == "audio") {
                 applyChapterContent(book, current.chapterIndex, current.content, offline = false)
             } else {
-                loadChapterContent(current.chapterIndex, loadToken, current.restorePage)
+                loadChapterContent(
+                    current.chapterIndex,
+                    loadToken,
+                    current.restorePage,
+                    restoreAtEnd = current.restoreToEnd,
+                )
             }
         }
     }
@@ -2686,10 +2696,20 @@ class ReaderViewModel(
             openBook(book)
             return
         }
-        loadChapterContent(current.chapterIndex, loadToken, current.restorePage, forceReload = true)
+        loadChapterContent(
+            current.chapterIndex,
+            loadToken,
+            current.restorePage,
+            forceReload = true,
+            restoreAtEnd = current.restoreToEnd,
+        )
     }
 
-    fun stepChapter(delta: Int) {
+    /**
+     * @param restoreAtEnd 章首继续下拉 / 翻页到上一章末尾时传 true，内容就绪后落到章末；
+     *   底部「上一章」按钮保持默认，从上一章开头读起。
+     */
+    fun stepChapter(delta: Int, restoreAtEnd: Boolean = false) {
         val current = _state.value
         if (current.screen != ReaderScreen.Reading || current.chapterLoading) return
         val target = if (delta > 0) {
@@ -2704,7 +2724,7 @@ class ReaderViewModel(
             return
         }
         saveProgressNow()
-        loadChapterContent(target, loadToken, 0)
+        loadChapterContent(target, loadToken, 0, restoreAtEnd = restoreAtEnd && delta < 0)
     }
 
     fun jumpToChapter(index: Int) {

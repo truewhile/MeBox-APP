@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -70,16 +71,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -364,6 +371,75 @@ private fun ReaderBottomBar(
     }
 }
 
+/**
+ * 原生阅读是纵向滚动，没有「下一页/上一页」手势：章末继续上拉进下一章、
+ * 章首继续下拉进上一章（上一章落到章末）。只认用户拖动（[NestedScrollSource.Drag]），
+ * 惯性甩到章界不会被误判；换章后连接重建，触发锁随之复位。
+ */
+@Composable
+private fun rememberChapterEdgeScroll(
+    listState: LazyListState,
+    chapterIndex: Int,
+    canGoPrev: Boolean,
+    canGoNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+): NestedScrollConnection {
+    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
+    val canGoPrevState = rememberUpdatedState(canGoPrev)
+    val canGoNextState = rememberUpdatedState(canGoNext)
+    val onPrevState = rememberUpdatedState(onPrev)
+    val onNextState = rememberUpdatedState(onNext)
+    return remember(listState, chapterIndex, threshold) {
+        object : NestedScrollConnection {
+            private var pulledDown = 0f
+            private var pulledUp = 0f
+            private var prevTriggered = false
+            private var nextTriggered = false
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source != NestedScrollSource.Drag) {
+                    pulledDown = 0f
+                    pulledUp = 0f
+                    return Offset.Zero
+                }
+                if (available.y < 0f) {
+                    pulledDown = 0f
+                    if (!listState.canScrollForward) {
+                        if (!nextTriggered && canGoNextState.value) {
+                            pulledUp += -available.y
+                            if (pulledUp >= threshold) {
+                                nextTriggered = true
+                                onNextState.value()
+                            }
+                        }
+                    } else {
+                        pulledUp = 0f
+                    }
+                } else if (available.y > 0f) {
+                    pulledUp = 0f
+                    if (!listState.canScrollBackward) {
+                        if (!prevTriggered && canGoPrevState.value) {
+                            pulledDown += available.y
+                            if (pulledDown >= threshold) {
+                                prevTriggered = true
+                                onPrevState.value()
+                            }
+                        }
+                    } else {
+                        pulledDown = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+}
+
 @Composable
 private fun TextChapterBody(
     state: ReaderUiState,
@@ -373,6 +449,14 @@ private fun TextChapterBody(
     viewModel: ReaderViewModel,
 ) {
     val listState = rememberLazyListState()
+    val chapterEdgeScroll = rememberChapterEdgeScroll(
+        listState = listState,
+        chapterIndex = state.chapterIndex,
+        canGoPrev = state.hasPreviousChapter && !state.chapterLoading,
+        canGoNext = state.hasNextChapter && !state.chapterLoading,
+        onPrev = { viewModel.stepChapter(-1, restoreAtEnd = true) },
+        onNext = { viewModel.stepChapter(1) },
+    )
     var ready by remember(state.chapterIndex, state.paragraphs) { mutableStateOf(false) }
     var baselineIndex by remember(state.chapterIndex, state.paragraphs) { mutableIntStateOf(-1) }
     val commentsByLine = remember(state.content) {
@@ -384,11 +468,15 @@ private fun TextChapterBody(
             ready = true
             return@LaunchedEffect
         }
-        val target = ReaderPaging.paragraphForPage(
-            page = state.restorePage,
-            paragraphs = state.paragraphs,
-            charsPerPage = charsPerPage,
-        ).coerceIn(0, state.paragraphs.lastIndex)
+        val target = if (state.restoreToEnd) {
+            state.paragraphs.lastIndex
+        } else {
+            ReaderPaging.paragraphForPage(
+                page = state.restorePage,
+                paragraphs = state.paragraphs,
+                charsPerPage = charsPerPage,
+            ).coerceIn(0, state.paragraphs.lastIndex)
+        }
         // 正文从加载态切进来时 LazyColumn 还没完成第一次测量；此时立即 scrollToItem
         // 会被首帧布局覆盖回顶部。等列表真正有了可见项再滚动。
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
@@ -396,6 +484,10 @@ private fun TextChapterBody(
         // 恢复位置本身会被换算回略早的页码（段落跨页），如果把它当成用户滚动立即上报，
         // 每次重开都会把进度往前挪一点。记住这个基准位置，只有真正滚动后才保存。
         baselineIndex = listState.firstVisibleItemIndex
+        // 往前翻落到上一章章末时，把进度同步到章末，退出后重进仍停在末尾。
+        if (state.restoreToEnd) {
+            viewModel.onPageChanged(ReaderPaging.pageForParagraph(target, state.paragraphs, charsPerPage))
+        }
         ready = true
     }
 
@@ -413,7 +505,7 @@ private fun TextChapterBody(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(chapterEdgeScroll),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 88.dp, bottom = 88.dp),
     ) {
         items(state.paragraphs, key = { paragraph -> "${state.chapterIndex}:${paragraph.line}" }) { paragraph ->
@@ -462,6 +554,14 @@ private fun ComicChapterBody(
 ) {
     val images = state.content?.images.orEmpty()
     val listState = rememberLazyListState()
+    val chapterEdgeScroll = rememberChapterEdgeScroll(
+        listState = listState,
+        chapterIndex = state.chapterIndex,
+        canGoPrev = state.hasPreviousChapter && !state.chapterLoading,
+        canGoNext = state.hasNextChapter && !state.chapterLoading,
+        onPrev = { viewModel.stepChapter(-1, restoreAtEnd = true) },
+        onNext = { viewModel.stepChapter(1) },
+    )
     var ready by remember(state.chapterIndex, state.content) { mutableStateOf(false) }
     var baselineIndex by remember(state.chapterIndex, state.content) { mutableIntStateOf(-1) }
 
@@ -471,8 +571,10 @@ private fun ComicChapterBody(
             return@LaunchedEffect
         }
         snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        listState.scrollToItem(state.restorePage.coerceIn(0, images.lastIndex))
+        val target = if (state.restoreToEnd) images.lastIndex else state.restorePage.coerceIn(0, images.lastIndex)
+        listState.scrollToItem(target)
         baselineIndex = listState.firstVisibleItemIndex
+        if (state.restoreToEnd) viewModel.onPageChanged(target)
         ready = true
     }
 
@@ -493,7 +595,7 @@ private fun ComicChapterBody(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(chapterEdgeScroll),
         contentPadding = PaddingValues(top = 88.dp, bottom = 72.dp),
     ) {
         items(images) { url ->
