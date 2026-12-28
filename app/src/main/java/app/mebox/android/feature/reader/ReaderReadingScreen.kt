@@ -1062,55 +1062,57 @@ internal fun ReaderInfoSheet(
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
-            Text("离线缓存", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
-            Text(
-                "完整 ${state.cachedChapters.size} 章 · 部分 ${state.partialCachedChapters.size} 章 · ${formatCacheSize(state.cacheBytes)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.secondary,
-            )
-            if (state.cacheBusy) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (!book.isPreview) {
+                Spacer(Modifier.height(16.dp))
+                Text("离线缓存", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
                 Text(
-                    if (state.cacheProgress.isBlank()) "正在缓存…" else "正在缓存 ${state.cacheProgress}",
+                    "完整 ${state.cachedChapters.size} 章 · 部分 ${state.partialCachedChapters.size} 章 · ${formatCacheSize(state.cacheBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.secondary,
                 )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = viewModel::cacheCurrentChapter,
-                    enabled = !state.cacheBusy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("缓存本章")
+                if (state.cacheBusy) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        if (state.cacheProgress.isBlank()) "正在缓存…" else "正在缓存 ${state.cacheProgress}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondary,
+                    )
                 }
-                OutlinedButton(
-                    onClick = { viewModel.cacheFollowingChapters(20) },
-                    enabled = !state.cacheBusy,
-                    modifier = Modifier.weight(1f),
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("后续 20 章")
+                    Button(
+                        onClick = viewModel::cacheCurrentChapter,
+                        enabled = !state.cacheBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("缓存本章")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.cacheFollowingChapters(20) },
+                        enabled = !state.cacheBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("后续 20 章")
+                    }
                 }
-            }
-            if (state.cacheBusy) {
-                TextButton(onClick = viewModel::cancelCacheDownload) { Text("取消下载") }
-            } else if (state.cacheFailedChapters.isNotEmpty()) {
-                TextButton(onClick = viewModel::retryFailedCache) { Text("重试未完成的 ${state.cacheFailedChapters.size} 章") }
-            }
-            TextButton(
-                onClick = viewModel::clearBookCache,
-                enabled = !state.cacheBusy && state.cacheBytes > 0,
-            ) {
-                Text("清除本书缓存", color = MaterialTheme.colorScheme.error)
-            }
-            state.cacheNotice?.let { notice ->
-                Text(notice, color = palette.secondary, style = MaterialTheme.typography.labelSmall)
+                if (state.cacheBusy) {
+                    TextButton(onClick = viewModel::cancelCacheDownload) { Text("取消下载") }
+                } else if (state.cacheFailedChapters.isNotEmpty()) {
+                    TextButton(onClick = viewModel::retryFailedCache) { Text("重试未完成的 ${state.cacheFailedChapters.size} 章") }
+                }
+                TextButton(
+                    onClick = viewModel::clearBookCache,
+                    enabled = !state.cacheBusy && state.cacheBytes > 0,
+                ) {
+                    Text("清除本书缓存", color = MaterialTheme.colorScheme.error)
+                }
+                state.cacheNotice?.let { notice ->
+                    Text(notice, color = palette.secondary, style = MaterialTheme.typography.labelSmall)
+                }
             }
 
             state.removeError?.let { error ->
@@ -1118,22 +1120,36 @@ internal fun ReaderInfoSheet(
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(20.dp))
-            TextButton(
-                onClick = { confirmRemove = true },
-                enabled = !state.removeBusy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (state.removeBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("移出书架", color = MaterialTheme.colorScheme.error)
+            if (book.isPreview) {
+                Button(
+                    onClick = viewModel::addPreviewToShelf,
+                    enabled = !state.removeBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.removeBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("加入书架")
+                    }
+                }
+            } else {
+                TextButton(
+                    onClick = { confirmRemove = true },
+                    enabled = !state.removeBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.removeBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("移出书架", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
         }
     }
 
-    if (confirmRemove) {
+    if (confirmRemove && !book.isPreview) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text("移出书架？") },

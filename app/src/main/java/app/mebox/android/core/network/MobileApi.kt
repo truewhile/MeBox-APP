@@ -250,6 +250,24 @@ interface MobileApi {
         @Query("audio") audio: String? = null,
     ): Response<ReaderChapterContentDto>
 
+    /** 试读正文：未加入书架的书按书源与章节地址取内容，服务端不写书架与进度。 */
+    @GET("api/reader/preview/content")
+    suspend fun readerPreviewContent(
+        @Header("Authorization") authorization: String,
+        @Query("source_id") sourceId: String,
+        @Query("source_url") sourceUrl: String,
+        @Query("origin_name") originName: String,
+        @Query("book_url") bookUrl: String,
+        @Query("toc_url") tocUrl: String,
+        @Query("book_name") bookName: String,
+        @Query("book_type") bookType: Int,
+        @Query("chapter_url") chapterUrl: String,
+        @Query("chapter_title") chapterTitle: String,
+        @Query("chapter") chapter: Int,
+        @Query("media") media: String? = null,
+        @Query("audio") audio: String? = null,
+    ): Response<ReaderChapterContentDto>
+
     @PUT("api/reader/books/{id}/progress")
     suspend fun readerSaveProgress(
         @Header("Authorization") authorization: String,

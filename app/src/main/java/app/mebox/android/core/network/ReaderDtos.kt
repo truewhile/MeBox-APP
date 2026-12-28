@@ -2,6 +2,7 @@ package app.mebox.android.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * 阅读子系统（legado 书源兼容）的传输对象。
@@ -37,6 +38,8 @@ data class ReaderBookDto(
     @SerialName("local_external") val localExternal: Boolean = false,
     @SerialName("open_credits") val openCredits: Int = 0,
     @SerialName("close_credits") val closeCredits: Int = 0,
+    /** 客户端内存中的试读书籍：未加入书架，不上报进度、不写离线缓存。 */
+    @Transient val isPreview: Boolean = false,
 ) {
     val isAudio: Boolean get() = type == 1
     val isComic: Boolean get() = type == 2
@@ -379,6 +382,7 @@ data class ReaderOpenCommentRequest(
     @SerialName("book_id") val bookId: String,
     val url: String,
     val title: String = "段评",
+    @SerialName("source_url") val sourceUrl: String? = null,
 )
 
 // ── 换源、听书配置与批量正文 ──

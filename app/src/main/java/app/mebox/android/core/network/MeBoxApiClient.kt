@@ -270,6 +270,37 @@ class MeBoxApiClient(
             )
         }
 
+    /** 试读章节正文：直接按书源与章节地址取内容，不依赖书架记录或目录缓存。 */
+    suspend fun readerPreviewContent(
+        accessToken: String,
+        book: ReaderBookDto,
+        chapterIndex: Int,
+        chapterUrl: String,
+        chapterTitle: String,
+        mediaDirect: Boolean = false,
+        forceProxy: Boolean = false,
+    ): ApiResult<ReaderChapterContentDto> = call {
+        api.readerPreviewContent(
+            bearer(accessToken),
+            sourceId = "",
+            sourceUrl = book.origin,
+            originName = book.originName,
+            bookUrl = book.bookUrl,
+            tocUrl = book.tocUrl.ifBlank { book.bookUrl },
+            bookName = book.name,
+            bookType = book.type,
+            chapterUrl = chapterUrl,
+            chapterTitle = chapterTitle,
+            chapter = chapterIndex,
+            media = when {
+                mediaDirect -> MEDIA_DIRECT
+                forceProxy -> MEDIA_PROXY
+                else -> null
+            },
+            audio = "native",
+        )
+    }
+
     suspend fun readerSaveProgress(
         accessToken: String,
         bookId: String,
@@ -483,8 +514,9 @@ class MeBoxApiClient(
         bookId: String,
         url: String,
         title: String,
+        sourceUrl: String? = null,
     ): ApiResult<ReaderBrowserPageDto> = call {
-        api.readerOpenComment(bearer(accessToken), ReaderOpenCommentRequest(bookId, url, title))
+        api.readerOpenComment(bearer(accessToken), ReaderOpenCommentRequest(bookId, url, title, sourceUrl))
     }
 
     suspend fun readerSwitchOrigin(

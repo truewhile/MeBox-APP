@@ -234,6 +234,9 @@ data class ReaderUiState(
         }
 }
 
+/** 试读书籍在前端内存中的标识（绝不作为书架 ID 发给服务端）。 */
+private fun previewBookId(origin: String, bookUrl: String): String = "preview:$origin|$bookUrl"
+
 /** 清空搜索结果详情相关的临时状态，离开详情页或回到书架时复用。 */
 private fun ReaderUiState.clearDetail(): ReaderUiState = copy(
     searchDetail = null,
@@ -913,18 +916,70 @@ class ReaderViewModel(
         }
     }
 
+    /** 试读阅读页里用户主动点「加入书架」：入架后切换为书架书籍并保留当前阅读位置。 */
+    fun addPreviewToShelf() {
+        val current = _state.value
+        val book = current.book ?: return
+        if (!book.isPreview || current.removeBusy) return
+        _state.update { it.copy(removeBusy = true, removeError = null) }
+        viewModelScope.launch {
+            val origin = ReaderSearchOriginDto(
+                origin = book.origin,
+                originName = book.originName,
+                originType = book.type,
+                bookUrl = book.bookUrl,
+                latestChapter = book.latestChapterTitle,
+            )
+            when (val result = repo.addBook(origin, book.name, book.author, book.coverUrl)) {
+                is ApiResult.Success -> {
+                    val saved = result.value.copy(
+                        totalChapterNum = maxOf(result.value.totalChapterNum, current.chapters.size),
+                        type = book.type,
+                    )
+                    _state.update { state ->
+                        state.copy(
+                            removeBusy = false,
+                            removeError = null,
+                            book = if (state.book?.id == book.id) saved else state.book,
+                            books = state.books.filterNot { it.id == saved.id } + saved,
+                            chapterNotice = "已加入书架",
+                            shelfNotice = "《${saved.name}》已加入书架",
+                        )
+                    }
+                    if (saved.isAudio) {
+                        openBook(saved, startChapterIndex = current.chapterIndex)
+                    } else {
+                        saveProgressNow()
+                    }
+                }
+                is ApiResult.Failure -> _state.update {
+                    it.copy(removeBusy = false, removeError = readerError(result))
+                }
+                is ApiResult.NetworkError -> _state.update {
+                    it.copy(removeBusy = false, removeError = "网络不可用，请稍后重试")
+                }
+                ApiResult.Stale -> _state.update { it.copy(removeBusy = false) }
+            }
+        }
+    }
+
     /** 加入书架但不跳转阅读（详情页的「加入书架」）。 */
     fun addDetailBookToShelf() {
         addDetailBook(startReading = false, chapter = null)
     }
 
-    /** 已在书架的书再点「加入书架」（电视端旧入口）直接进入阅读。 */
+    /** 电视端「加入书架」按钮：用户显式点加入书架，入架后进入阅读。 */
     fun addSearchBookToShelf() {
-        startReadingFromDetail()
+        if (_state.value.detailShelfBook != null) {
+            startReadingFromDetail()
+        } else {
+            addDetailBook(startReading = true, chapter = null)
+        }
     }
 
     /**
-     * 从详情页开始阅读：没上架就先加入书架；带 chapter 时按章节地址跳到该章。
+     * 从详情页开始阅读 / 点章节：已在书架走书架阅读器；未入架走试读，
+     * 不自动加入书架，带 chapter 时按章节地址跳到该章。
      */
     fun startReadingFromDetail(chapter: ReaderTocChapterDto? = null) {
         val current = _state.value
@@ -938,7 +993,41 @@ class ReaderViewModel(
             )
             return
         }
-        addDetailBook(startReading = true, chapter = chapter)
+        openPreviewFromDetail(chapter)
+    }
+
+    /** 未入架书籍的试读：构造内存书籍直接进阅读页，不落书架表与本地进度。 */
+    private fun openPreviewFromDetail(chapter: ReaderTocChapterDto?) {
+        val current = _state.value
+        val detail = current.searchDetail ?: return
+        val origin = current.detailOrigin
+            ?: detail.origins?.firstOrNull { it.originType == 0 }
+            ?: detail.origins?.firstOrNull()
+        if (origin == null) {
+            _state.update { it.copy(addBookError = "该书没有可用书源，请换一个结果") }
+            return
+        }
+        val info = current.detailInfo
+        val preview = ReaderBookDto(
+            id = previewBookId(origin.origin, origin.bookUrl),
+            origin = origin.origin,
+            originName = origin.originName,
+            bookUrl = origin.bookUrl,
+            tocUrl = info?.tocUrl?.takeIf { it.isNotBlank() } ?: origin.bookUrl,
+            name = info?.name?.takeIf { it.isNotBlank() } ?: detail.name,
+            author = info?.author?.takeIf { it.isNotBlank() } ?: detail.author,
+            coverUrl = info?.coverUrl?.takeIf { it.isNotBlank() } ?: detail.coverUrl,
+            type = origin.originType,
+            latestChapterTitle = info?.latestChapter.orEmpty(),
+            totalChapterNum = current.detailChapters.size,
+            isPreview = true,
+        )
+        detailJob?.cancel()
+        openBook(
+            preview,
+            startChapterUrl = chapter?.takeIf { !it.isVolume && it.url.isNotBlank() }?.url,
+            startChapterIndex = chapter?.takeIf { !it.isVolume }?.index,
+        )
     }
 
     /** 从详情页移出书架，页面停留在详情，按钮随即变回「加入书架」。 */
@@ -1153,6 +1242,7 @@ class ReaderViewModel(
         // 服务端进度可能落后于本地最后几秒；只在不指定起始章节时应用本地检查点。
         val localResume = if (
             book.isAudio &&
+            !book.isPreview &&
             startChapterUrl == null &&
             startChapterIndex == null
         ) {
@@ -1202,7 +1292,7 @@ class ReaderViewModel(
                 audioCreditsError = null,
             )
         }
-        refreshCacheStatus(book.id)
+        if (!book.isPreview) refreshCacheStatus(book.id)
         viewModelScope.launch { openBookInternal(book, token) }
     }
 
@@ -1233,7 +1323,7 @@ class ReaderViewModel(
             }
             return
         }
-        withContext(Dispatchers.IO) {
+        if (!book.isPreview) withContext(Dispatchers.IO) {
             runCatching { cache.saveChapters(scope, book.id, loaded.chapters) }
                 .onFailure { DiagnosticsLog.w("Reader", "离线目录保存失败 book=${book.id}", it) }
         }
@@ -1250,7 +1340,7 @@ class ReaderViewModel(
             ?.takeIf { it in loaded.chapters.indices && !loaded.chapters[it].isVolume }
         val requestedIndex = urlIndex ?: hintIndex
         // 本地检查点只在用户没有明确点某一章时参与，且必须比服务端进度新。
-        val resume = if (requestedIndex == null && book.isAudio) {
+        val resume = if (requestedIndex == null && book.isAudio && !book.isPreview) {
             ReaderAudioResume.choose(
                 bookId = book.id,
                 serverChapterIndex = book.durChapterIndex,
@@ -1263,7 +1353,7 @@ class ReaderViewModel(
             null
         }
         val serverBook = serverBooks[book.id] ?: book
-        val readingBook = if (book.isAudio) book else withContext(Dispatchers.IO) {
+        val readingBook = if (book.isAudio || book.isPreview) book else withContext(Dispatchers.IO) {
             ReaderProgressResume.merge(serverBook, progressStore.load(scope, book.id), loaded.chapters)
         }
         val index = requestedIndex
@@ -1289,6 +1379,20 @@ class ReaderViewModel(
     }
 
     private suspend fun loadChapters(book: ReaderBookDto): ChapterLoad {
+        if (book.isPreview) {
+            return when (val toc = repo.toc(book.origin, book.bookUrl, book.tocUrl)) {
+                is ApiResult.Success -> {
+                    val chapters = toc.value.map {
+                        ReaderChapterDto(index = it.index, title = it.title, url = it.url, isVolume = it.isVolume)
+                    }
+                    if (chapters.isEmpty()) ChapterLoad(emptyList(), "书源没有返回目录，请稍后重试")
+                    else ChapterLoad(chapters)
+                }
+                is ApiResult.Failure -> ChapterLoad(emptyList(), readerError(toc))
+                is ApiResult.NetworkError -> ChapterLoad(emptyList(), "网络不可用，请稍后重试")
+                ApiResult.Stale -> ChapterLoad(emptyList(), "请求已失效，请重试")
+            }
+        }
         var cachedEmptyMessage: String? = null
         val cachedChapters = withContext(Dispatchers.IO) { cache.readChapters(scope, book.id) }
         if (offlineOnly) return ChapterLoad(cachedChapters.orEmpty(),
@@ -1379,7 +1483,7 @@ class ReaderViewModel(
             )
         }
         contentJob = viewModelScope.launch {
-            if (forceReload) withContext(Dispatchers.IO) { cache.invalidateChapter(scope, book.id, index) }
+            if (forceReload && !book.isPreview) withContext(Dispatchers.IO) { cache.invalidateChapter(scope, book.id, index) }
             // 预加载读盘也会挂起；同一本书快速连点章节时不能让旧章迟到覆盖新章。
             fun isCurrentChapter() = token == loadToken && _state.value.book?.id == book.id &&
                 _state.value.chapterIndex == index
@@ -1397,9 +1501,15 @@ class ReaderViewModel(
             // 始终向服务端申请直连媒体：是否真的直连由服务端按书源开关决定，
             // 未开启时响应里 mediaDirect 仍为 false，地址就是原来的签名代理。
             // 这样 App 不必镜像一份书源配置，管控逻辑只留在服务端。
-            val preloaded = if (forceReload) null else preloader.get(book, index)
-            val result = if (preloaded != null) ApiResult.Success(preloaded)
-                else repo.content(book.id, index, mediaDirect = true)
+            val preloaded = if (book.isPreview || forceReload) null else preloader.get(book, index)
+            val result: ApiResult<ReaderChapterContentDto> = when {
+                preloaded != null -> ApiResult.Success(preloaded)
+                book.isPreview -> {
+                    val ch = _state.value.chapters.getOrNull(index)
+                    repo.previewContent(book, index, ch?.url.orEmpty(), ch?.title.orEmpty(), mediaDirect = true)
+                }
+                else -> repo.content(book.id, index, mediaDirect = true)
+            }
             if (!isCurrentChapter()) return@launch
             when (result) {
                 is ApiResult.Success -> {
@@ -1408,7 +1518,7 @@ class ReaderViewModel(
                 }
                 is ApiResult.Failure -> {
                     if (token != loadToken) return@launch
-                    val cached = withContext(Dispatchers.IO) {
+                    val cached = if (book.isPreview) null else withContext(Dispatchers.IO) {
                         cache.read(scope, book.id, index)
                     }
                     if (!isCurrentChapter()) return@launch
@@ -1427,7 +1537,7 @@ class ReaderViewModel(
                 }
                 is ApiResult.NetworkError -> {
                     if (token != loadToken) return@launch
-                    val cached = withContext(Dispatchers.IO) {
+                    val cached = if (book.isPreview) null else withContext(Dispatchers.IO) {
                         cache.read(scope, book.id, index)
                     }
                     if (!isCurrentChapter()) return@launch
@@ -1530,7 +1640,7 @@ class ReaderViewModel(
     }
 
     private fun preloadChapters(book: ReaderBookDto, index: Int, content: ReaderChapterContentDto) {
-        if (offlineOnly || !cacheWritable()) return
+        if (book.isPreview || offlineOnly || !cacheWritable()) return
         val task = preloader.preload(viewModelScope, book, _state.value.chapters, index, content)
         viewModelScope.launch {
             task?.join()
@@ -1629,6 +1739,18 @@ class ReaderViewModel(
         if (current.audioCreditsSaving) return
         val open = ReaderAudioTuning.clampCreditsSeconds(openSeconds)
         val close = ReaderAudioTuning.clampCreditsSeconds(closeSeconds)
+        if (book.isPreview) {
+            audio.updateCredits(open, close)
+            _state.update { state ->
+                state.copy(
+                    book = state.book?.takeIf { it.id == book.id }?.copy(openCredits = open, closeCredits = close),
+                    audioCreditsOpen = false,
+                    audioCreditsSaving = false,
+                    audioCreditsError = null,
+                )
+            }
+            return
+        }
         _state.update { it.copy(audioCreditsSaving = true, audioCreditsError = null) }
         viewModelScope.launch {
             when (val result = repo.saveAudioConfig(book.id, open, close)) {
@@ -1739,6 +1861,35 @@ class ReaderViewModel(
         val current = _state.value
         val book = current.book ?: return
         if (current.originApplying) return
+        if (book.isPreview) {
+            cacheJob?.cancel()
+            audio.stop()
+            _state.update {
+                it.copy(
+                    originPickerOpen = false,
+                    originApplying = false,
+                    originCandidates = emptyList(),
+                    originError = null,
+                    cacheNotice = null,
+                )
+            }
+            openBook(
+                book.copy(
+                    id = previewBookId(origin.origin, origin.bookUrl),
+                    origin = origin.origin,
+                    originName = origin.originName,
+                    bookUrl = origin.bookUrl,
+                    tocUrl = origin.bookUrl,
+                    type = origin.originType,
+                    durChapterIndex = 0,
+                    durChapterPos = 0,
+                    durChapterTitle = "",
+                    durChapterTime = 0,
+                    isPreview = true,
+                ),
+            )
+            return
+        }
         _state.update { it.copy(originApplying = true, originError = null) }
         viewModelScope.launch {
             when (val result = repo.switchOrigin(book.id, origin)) {
@@ -1782,7 +1933,7 @@ class ReaderViewModel(
         }
         val title = comment.label.ifBlank { "段评" }
         viewModelScope.launch {
-            when (val result = repo.openComment(book.id, comment.url, title)) {
+            when (val result = repo.openComment(book.id, comment.url, title, sourceUrl = if (book.isPreview) book.origin else null)) {
                 is ApiResult.Success -> _state.update { it.copy(browserPage = result.value) }
                 is ApiResult.Failure -> _state.update {
                     it.copy(chapterNotice = readerError(result))
@@ -2661,9 +2812,11 @@ class ReaderViewModel(
                             isVolume = it.isVolume,
                         )
                     }
-                    repo.saveChapters(book.id, chapters)
-                    withContext(Dispatchers.IO) {
-                        runCatching { cache.saveChapters(scope, book.id, chapters) }
+                    if (!book.isPreview) {
+                        repo.saveChapters(book.id, chapters)
+                        withContext(Dispatchers.IO) {
+                            runCatching { cache.saveChapters(scope, book.id, chapters) }
+                        }
                     }
                     audio.updateChapters(book.id, chapters)
                     if (token != loadToken) return@launch
@@ -2767,6 +2920,7 @@ class ReaderViewModel(
     /** 翻页即落本机，网络防抖与持久化分开，取消网络请求不会取消本地保存。 */
     private fun persistProgress(snapshot: ReaderUiState, page: Int, syncImmediately: Boolean = false) {
         val book = snapshot.book ?: return
+        if (book.isPreview) return
         val content = snapshot.content ?: return
         if (snapshot.chapterLoading || content.type !in setOf("text", "image")) return
         // 退出登录后旧实例的写入必须整体丢弃，不能再落本机文件。

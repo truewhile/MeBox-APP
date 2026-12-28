@@ -533,6 +533,7 @@ class ReaderAudioEngine(
     /** 把当前章节与位置写入本地检查点；退后台/服务销毁前用同步写入。 */
     fun persistCheckpoint(synchronous: Boolean = false) {
         val currentBook = book ?: return
+        if (currentBook.isPreview) return
         val currentScope = accountScope ?: return
         val index = _state.value.chapterIndex
         if (index < 0) return
@@ -614,7 +615,7 @@ class ReaderAudioEngine(
         val request = playback.begin(autoPlay)
         val currentScope = accountScope
         val currentOrigin = origin
-        val preloader = repository.chapterPreloader(cache, currentOrigin)
+        val preloader = if (currentBook.isPreview) null else repository.chapterPreloader(cache, currentOrigin)
         startupStartedAtNs = System.nanoTime()
         advanceGuard.beginLoad()
         _state.update {
@@ -638,23 +639,29 @@ class ReaderAudioEngine(
         DiagnosticsLog.i("ReaderAudio", "准备音轨 book=${currentBook.id} index=$index")
         loadJob = scope.launch {
             try {
-                if (forceReload) withContext(Dispatchers.IO) {
+                if (forceReload && !currentBook.isPreview) withContext(Dispatchers.IO) {
                     currentScope?.let { cache.invalidateChapter(it, currentBook.id, index) }
                 }
-                val preloaded = if (forceProxy || forceReload) null else preloader.get(currentBook, index)
+                val preloaded = if (preloader == null || forceProxy || forceReload) null else preloader.get(currentBook, index)
                 val content = providedContent ?: preloaded ?: run {
                     // 与阅读页一致：申请直连，是否生效由服务端按书源开关决定。
                     // forceProxy 用于直连失败后的重装：这一次直接要代理地址。
-                    val result = if (forceProxy) {
-                        repository.contentViaProxy(currentBook.id, index)
-                    } else {
-                        repository.content(currentBook.id, index, mediaDirect = true)
+                    val result = when {
+                        currentBook.isPreview -> {
+                            val ch = chapters.getOrNull(index)
+                            repository.previewContent(
+                                currentBook, index, ch?.url.orEmpty(), ch?.title.orEmpty(),
+                                mediaDirect = !forceProxy, forceProxy = forceProxy,
+                            )
+                        }
+                        forceProxy -> repository.contentViaProxy(currentBook.id, index)
+                        else -> repository.content(currentBook.id, index, mediaDirect = true)
                     }
                     if (!playback.isCurrent(request)) return@launch
                     when (result) {
                         is ApiResult.Success -> result.value
                         else -> {
-                            val cached = withContext(Dispatchers.IO) {
+                            val cached = if (currentBook.isPreview) null else withContext(Dispatchers.IO) {
                                 currentScope?.let { cache.read(it, currentBook.id, index) }
                             }
                             if (!playback.isCurrent(request)) return@launch
@@ -719,7 +726,9 @@ class ReaderAudioEngine(
                             .build()
                     }
                     seekGuardUntilMs = System.currentTimeMillis() + SEEK_GUARD_MS
-                    currentScope?.let { cache.pinCurrent("reader-audio", it, currentBook.id, index) }
+                    if (!currentBook.isPreview) {
+                        currentScope?.let { cache.pinCurrent("reader-audio", it, currentBook.id, index) }
+                    }
                     controller.setMediaItems(items, 0, startMs)
                     controller.setPlaybackSpeed(_state.value.speed)
                     controller.prepare()
@@ -733,7 +742,7 @@ class ReaderAudioEngine(
                     logStartupTiming("媒体已装载")
                     startTicker()
                     // 应用级作用域：关闭阅读页、息屏后仍滚动补齐当前章和后五章。
-                    preloader.preload(scope, currentBook, chapters, index, content)
+                    preloader?.preload(scope, currentBook, chapters, index, content)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -892,7 +901,7 @@ class ReaderAudioEngine(
     ) {
         val currentBook = book ?: return
         val repository = repo ?: return
-        if (chapterIndex < 0) return
+        if (chapterIndex < 0 || currentBook.isPreview) return
         repository.saveProgress(
             bookId = currentBook.id,
             chapterIndex = chapterIndex,

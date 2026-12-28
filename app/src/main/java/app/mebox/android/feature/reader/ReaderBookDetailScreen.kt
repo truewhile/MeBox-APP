@@ -393,7 +393,7 @@ internal fun ReaderBookDetailContent(
                     if (shelfBook == null) {
                         item(key = "detail-toc-hint") {
                             Text(
-                                "点击章节可先读后加（会自动加入书架）",
+                                "点击章节可直接试读，不会自动加入书架",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

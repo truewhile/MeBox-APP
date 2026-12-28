@@ -81,6 +81,19 @@ class ReaderRepository(
     ): ApiResult<ReaderChapterContentDto> =
         authorized { api.readerContent(it, bookId, chapterIndex, mediaDirect = false, forceProxy = true) }
 
+    /** 试读章节正文：按书源与章节地址取内容，不读写书架目录缓存与进度。 */
+    suspend fun previewContent(
+        book: ReaderBookDto,
+        chapterIndex: Int,
+        chapterUrl: String,
+        chapterTitle: String,
+        mediaDirect: Boolean = true,
+        forceProxy: Boolean = false,
+    ): ApiResult<ReaderChapterContentDto> =
+        authorized {
+            api.readerPreviewContent(it, book, chapterIndex, chapterUrl, chapterTitle, mediaDirect, forceProxy)
+        }
+
     suspend fun saveProgress(
         bookId: String,
         chapterIndex: Int,
@@ -219,8 +232,9 @@ class ReaderRepository(
         bookId: String,
         url: String,
         title: String,
+        sourceUrl: String? = null,
     ): ApiResult<ReaderBrowserPageDto> =
-        authorized { api.readerOpenComment(it, bookId, url, title) }
+        authorized { api.readerOpenComment(it, bookId, url, title, sourceUrl) }
 
     suspend fun switchOrigin(
         bookId: String,
